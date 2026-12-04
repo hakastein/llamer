@@ -252,6 +252,33 @@ func TestArgumentErrors(t *testing.T) {
 	match(t, help.stdout, `^llamer — агентное ревью изменений`, "справка")
 }
 
+// Лестница длиннее пяти: шестую ступень этап берёт явным level, шкала
+// оценщика — самая короткая лестница этапов на его уровне.
+func TestLadderLongerThanFive(t *testing.T) {
+	t.Parallel()
+	six := append(levels("gpt"), obj{"model": "gpt-6", "effort": "effort-6"})
+	cfg := with(config(),
+		"drivers", obj{"claude": obj{"levels": levels("claude")}, "codex": obj{"levels": six}},
+		"stages", stages(config()["stages"].(obj), map[string][]string{"skeptic": {"codex"}}))
+	cfg["stages"].(obj)["skeptic"].(obj)["level"] = 6
+
+	r := run(t, makeRepo(t, cfg), worktree, nil)
+
+	ok(t, r)
+	equal(t, argAfter(argvOf(r.launch(t, "skeptic")), "-m"), "gpt-6", "скептик на шестой ступени")
+	scale := func(r *result) any {
+		var b obj
+		if err := json.Unmarshal([]byte(read(t, filepath.Join(r.str("artifacts"), "briefs", "assess.json"))), &b); err != nil {
+			t.Fatal(err)
+		}
+		return b["scale"]
+	}
+	equal(t, scale(r), any(5.0), "шкала оценщика — по лестнице claude этапа logic")
+
+	all := with(config(), "drivers", obj{"claude": obj{"levels": append(levels("claude"), obj{"model": "claude-6", "effort": "effort-6"})}})
+	equal(t, scale(run(t, makeRepo(t, all), worktree, nil)), any(6.0), "шесть ступеней у всех — шкала до шести")
+}
+
 // treeSkills — скиллы самого дерева, вне разбора: исключены через .git/info/exclude.
 func treeSkills(t *testing.T, root string, paths ...string) {
 	for _, path := range paths {

@@ -46,6 +46,7 @@ type stageOpts struct {
 	threads          []obj
 	relatedRequired  *bool
 	siblings         []string
+	scale            int
 }
 
 type harnessStage struct {
@@ -80,6 +81,9 @@ func stage(t *testing.T, commands []string, o stageOpts) *harnessStage {
 	if o.relatedRequired != nil {
 		b["relatedRequired"] = *o.relatedRequired
 	}
+	if o.scale != 0 {
+		b["scale"] = o.scale
+	}
 	data, _ := json.Marshal(b)
 	write(t, dir, "brief.json", string(data))
 	return &harnessStage{t, dir, o.journalDir, filepath.Join(dir, "brief.json")}
@@ -110,6 +114,21 @@ func (s *harnessStage) events(kind string) []obj {
 func finding(line string) []string {
 	return []string{"finding", "--file", "src/A.php", "--line", line, "--line-end", line,
 		"--text", "текст", "--severity", "major", "--severity-reason", "вес", "--related", "src/A.php:" + line}
+}
+
+func TestHarnessAssessScale(t *testing.T) {
+	t.Parallel()
+	s := stage(t, []string{"assess", "stop"}, stageOpts{name: "assess", scale: 6})
+	verdict := func(level string) called {
+		return s.call("assess", "--nature", "behavioral", "--risk", "high", "--level", level, "--reason", "r")
+	}
+
+	match(t, s.call("assess", "--help").stdout, `1 \(cheapest\) to 6\s+\(priciest\)`, "справка — по шкале задания")
+	refused := verdict("7")
+	equal(t, refused.status, 1, "уровень выше шкалы")
+	match(t, refused.stderr, `--level — how deep the review goes: 1 \(cheapest\) to 6 \(priciest\); пришло «7»`, "отказ")
+	equal(t, verdict("6").status, 0, "верх шкалы")
+	equal(t, s.events("assess")[0]["level"], any(6.0), "уровень в журнале")
 }
 
 func TestHarnessFindingOnChangedLine(t *testing.T) {

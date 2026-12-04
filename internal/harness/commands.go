@@ -12,17 +12,39 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/hakastein/llamer/internal/config"
 	"github.com/hakastein/llamer/internal/domain"
 	"github.com/hakastein/llamer/internal/git"
 	"github.com/hakastein/llamer/internal/materials"
 )
 
 var (
-	natures   = []string{"mechanical", "behavioral"}
-	risks     = []string{"low", "medium", "high"}
-	levelHint = fmt.Sprintf("how deep the review goes: 1 (cheapest) to %d (priciest)", config.LevelCount)
+	natures = []string{"mechanical", "behavioral"}
+	risks   = []string{"low", "medium", "high"}
 )
+
+// levelHint — шкала глубины в справке `assess`; верх шкалы приходит в задании этапа.
+func levelHint(scale int) string {
+	return fmt.Sprintf("how deep the review goes: 1 (cheapest) to %d (priciest)", scale)
+}
+
+// scaled — команды с верхом шкалы в справке `--level` у `assess`.
+func scaled(commands []*Command, scale int) []*Command {
+	out := slices.Clone(commands)
+	for i, c := range out {
+		if c.Name != "assess" {
+			continue
+		}
+		withScale := *c
+		withScale.Options = slices.Clone(c.Options)
+		for j, o := range withScale.Options {
+			if longFlag(o.Flags) == "--level" {
+				withScale.Options[j].Hint = levelHint(scale)
+			}
+		}
+		out[i] = &withScale
+	}
+	return out
+}
 
 // Commands — команды харнесса в порядке справки.
 var Commands = []*Command{
@@ -31,7 +53,7 @@ var Commands = []*Command{
 		Options: []Option{
 			{Flags: "--nature <kind>", Hint: "does behaviour change", Required: true, Choices: natures},
 			{Flags: "--risk <level>", Hint: "the same assessment in three steps", Required: true, Choices: risks},
-			{Flags: "--level <number>", Hint: levelHint, Required: true},
+			{Flags: "--level <number>", Hint: "how deep the review goes", Required: true},
 			{Flags: "--reason <text>", Hint: "what justifies the verdicts", Required: true},
 		},
 		build: assess,
@@ -173,10 +195,10 @@ var WriteCommands = func() []string {
 	return out
 }()
 
-func assess(v values, _ *Context) (Result, error) {
+func assess(v values, ctx *Context) (Result, error) {
 	level, err := strconv.Atoi(strings.TrimSpace(v.str("level")))
-	if err != nil || level < 1 || level > config.LevelCount {
-		return Result{}, domain.Refuse("--level — %s; пришло «%s»", levelHint, v.str("level"))
+	if err != nil || level < 1 || level > ctx.brief.Scale {
+		return Result{}, domain.Refuse("--level — %s; пришло «%s»", levelHint(ctx.brief.Scale), v.str("level"))
 	}
 	return Result{Events: []domain.Event{&domain.Assessment{Nature: v.str("nature"), Risk: v.str("risk"), Reason: v.str("reason"), Level: level}}}, nil
 }

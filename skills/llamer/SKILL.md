@@ -29,7 +29,7 @@ description: Use when reviewing changes with LLaMer — uncommitted, staged, unp
 { "driver": "claude", "stages": { "logic": { "drivers": null, "level": 2 }, "quality": { "drivers": null } } }
 ```
 
-`null` drops a stage's own `drivers`, so the stage falls back to the root `driver`. `level` is `1`–`5` or `"assessed"` (depth chosen by the assessor); a lower number is a cheaper model.
+`null` drops a stage's own `drivers`, so the stage falls back to the root `driver`. `level` is a rung number up to the top of the shortest ladder among the stage's drivers, or `"assessed"` (depth chosen by the assessor); a lower number is a cheaper model. A ladder `drivers.<name>.levels` has any number of rungs; the assessor's scale is the shortest ladder among the drivers of `"assessed"` stages, so a higher rung of a longer ladder goes only to a stage with an explicit `level`.
 
 ## The result
 

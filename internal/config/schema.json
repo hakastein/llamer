@@ -100,23 +100,10 @@
         "$ref": "#/$defs/driverName"
       }
     },
-    "number": {
-      "enum": [
-        1,
-        2,
-        3,
-        4,
-        5
-      ]
-    },
     "level": {
-      "enum": [
-        "assessed",
-        1,
-        2,
-        3,
-        4,
-        5
+      "type": [
+        "integer",
+        "string"
       ]
     },
     "skills": {
@@ -164,8 +151,7 @@
         },
         "levels": {
           "type": "array",
-          "minItems": 5,
-          "maxItems": 5,
+          "minItems": 1,
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -196,7 +182,7 @@
           "$ref": "#/$defs/skills"
         },
         "level": {
-          "$ref": "#/$defs/number"
+          "$ref": "#/$defs/level"
         },
         "allow": {
           "$ref": "#/$defs/commands"

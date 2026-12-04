@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hakastein/llamer/internal/config"
 	"github.com/hakastein/llamer/internal/domain"
 	"github.com/hakastein/llamer/internal/git"
 	"github.com/hakastein/llamer/internal/gitlab"
@@ -42,12 +41,12 @@ func titled(titles map[string]string, v string) string {
 	return v
 }
 
-func riskNote(assessment *domain.Assessment, signals materials.Signals, reviewed string) string {
+func riskNote(assessment *domain.Assessment, scale int, signals materials.Signals, reviewed string) string {
 	parts := []string{
 		"**Оценка перед разбором**", "",
 		"Изменение " + titled(natureTitles, assessment.Nature) + ", риск " + titled(riskTitles, assessment.Risk) + ".", "",
 		"Обоснование: " + assessment.Reason, "",
-		fmt.Sprintf("Разбор идёт на уровне %d из %d.", assessment.Level, config.LevelCount), "",
+		fmt.Sprintf("Разбор идёт на уровне %d из %d.", assessment.Level, scale), "",
 		signals.Summary(),
 	}
 	if reviewed != "" {
@@ -227,6 +226,7 @@ type Review struct {
 	Done      map[string]bool // ключи этапов, отработавших хотя бы одним экземпляром
 	MarkSha   string
 	ElapsedMs int64
+	Scale     int // верх шкалы оценщика
 
 	repeats []string
 	kept    []*domain.Finding
@@ -239,7 +239,7 @@ func (r *Review) RiskNote() string {
 	if r.Assessment() == nil {
 		return ""
 	}
-	return riskNote(r.Assessment(), r.Materials.Signals, ScopeBlock(r.Materials.Task))
+	return riskNote(r.Assessment(), r.Scale, r.Materials.Signals, ScopeBlock(r.Materials.Task))
 }
 
 func (r *Review) BaseSha() string { return r.Materials.BaseSha() }
