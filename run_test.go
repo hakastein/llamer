@@ -441,7 +441,7 @@ func TestCodexDriver(t *testing.T) {
 		names = append(names, e.Name())
 	}
 	sameList(t, names, []string{"config.toml", "rules", "sessions"}, "сессия")
-	match(t, read(t, filepath.Join(session, "sessions/2026/11/05/rollout-stub.jsonl")), `токен \*\*\*REDACTED\*\*\*`, "сессия")
+	match(t, read(t, filepath.Join(session, "sessions/2026/11/05/rollout-1-stub-logic.jsonl")), `токен \*\*\*REDACTED\*\*\*`, "сессия")
 	auth := filepath.Join(r.env["CODEX_HOME"], "auth.json")
 	resume := "ln -sf " + auth + " " + session + "/auth.json && CODEX_HOME=" + session + " codex exec resume --skip-git-repo-check" +
 		` -c 'model="gpt-6.1-terra"' -c 'model_reasoning_effort="effort-2"' stub-logic '<вопрос>'`
