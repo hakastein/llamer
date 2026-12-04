@@ -318,9 +318,9 @@ Stdout содержит только YAML: результат или, с `--pref
       "levels": [
         { "model": "gpt-6.1-terra", "effort": "medium" },
         { "model": "gpt-6.1-terra", "effort": "high" },
-        { "model": "gpt-6.1-sol", "effort": "medium" },
-        { "model": "gpt-6.1-sol", "effort": "high" },
-        { "model": "gpt-6.1-sol", "effort": "xhigh" }
+        { "model": "gpt-6.2-sol", "effort": "medium" },
+        { "model": "gpt-6.2-sol", "effort": "high" },
+        { "model": "gpt-6.2-sol", "effort": "xhigh" }
       ]
     }
   },
@@ -354,7 +354,7 @@ Stdout содержит только YAML: результат или, с `--pref
 | Изоляция | Свой `CLAUDE_CONFIG_DIR` с копией `~/.claude/.credentials.json` (заданный снаружи `CLAUDE_CONFIG_DIR` берётся как есть), `--setting-sources project` | Свои `HOME` и `CODEX_HOME` на этап с копией `auth.json` и своим `config.toml` |
 | Скиллы | Только `always` и `onDemand` этапа, плагином этапа (`--plugin-dir`), имена `stage:<скилл>`. Скиллы `.claude/skills` дерева выключены через `skillOverrides` | Только `always` и `onDemand` этапа, в `$HOME/.agents/skills` этапа. Встроенные скиллы codex и скиллы дерева (`.codex/skills`, `.agents/skills`) выключены в `config.toml`. `always` подключается упоминанием `$<скилл>` |
 | Общая часть задания | Системный промпт: `--append-system-prompt-file` | Developer-сообщение: `developer_instructions` в `config.toml` (аргумент `-c` ограничен 128 КиБ) |
-| Цена | Из потока | По ценам OpenAI API (Standard, промпт длиннее 272K дороже) и usage каждого запроса из журнала сессии. Известны `gpt-6.1-sol` и `gpt-6.1-terra`, у остальных моделей цена `$?` |
+| Цена | Из потока | По ценам OpenAI API (Standard, промпт длиннее 272K дороже) и usage каждого запроса из журнала сессии. Известны `gpt-6.1-sol`, `gpt-6.2-sol` и `gpt-6.1-terra`, у остальных моделей цена `$?` |
 | Размер контекста | Пик `usage` запросов в потоке | Пик по журналу сессии |
 | Лимиты подписки | Событие `rate_limit_event`, окна `unifiedWindows` | Запись `token_count` журнала сессии, поле `rate_limits` (в потоке `--json` их нет) |
 | Сессия этапа | `projects/<каталог>/<id>.jsonl` в `CLAUDE_CONFIG_DIR` | `config.toml`, `rules/` и `sessions/` в `CODEX_HOME` этапа; usage запросов — в `cost.json` |
@@ -368,11 +368,11 @@ Stdout содержит только YAML: результат или, с `--pref
 
 | Уровень | `claude` | `codex` |
 |---|---|---|
-| 1 | `claude-sonnet-5-5` / medium | `gpt-6.1-sol` / medium |
-| 2 | `claude-sonnet-5-5` / high | `gpt-6.1-sol` / high |
-| 3 | `claude-opus-5-5` / low | `gpt-6.1-sol` / xhigh |
-| 4 | `claude-opus-5-5` / medium | `gpt-6.1-sol` / max |
-| 5 | `claude-opus-5-5` / high | `gpt-6.1-sol` / ultra |
+| 1 | `claude-sonnet-5-5` / medium | `gpt-6.2-sol` / medium |
+| 2 | `claude-sonnet-5-5` / high | `gpt-6.2-sol` / high |
+| 3 | `claude-opus-5-5` / low | `gpt-6.2-sol` / xhigh |
+| 4 | `claude-opus-5-5` / medium | `gpt-6.2-sol` / max |
+| 5 | `claude-opus-5-5` / high | `gpt-6.2-sol` / ultra |
 
 ## Окружение и preflight
 
@@ -516,7 +516,7 @@ artifacts: /путь/.llamer/…
 
 ```sh
 ln -sf ~/.codex/auth.json …/sessions/logic-codex/auth.json && CODEX_HOME=…/sessions/logic-codex \
-  codex exec resume --skip-git-repo-check -c 'model="gpt-6.1-sol"' -c 'model_reasoning_effort="high"' <id> '<вопрос>'
+  codex exec resume --skip-git-repo-check -c 'model="gpt-6.2-sol"' -c 'model_reasoning_effort="high"' <id> '<вопрос>'
 ln -sf ~/.claude/.credentials.json …/sessions/logic-claude/.credentials.json && CLAUDE_CONFIG_DIR=…/sessions/logic-claude \
   claude -p --resume <id> --model 'claude-sonnet-5-5' --effort 'high' '<вопрос>'
 ```
