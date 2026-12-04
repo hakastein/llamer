@@ -84,11 +84,11 @@ var defaultLevels = map[string][]Level{
 		{Model: "claude-opus-5-5", Effort: "high"},
 	},
 	"codex": {
-		{Model: "gpt-6.1-sol", Effort: "medium"},
-		{Model: "gpt-6.1-sol", Effort: "high"},
-		{Model: "gpt-6.1-sol", Effort: "xhigh"},
-		{Model: "gpt-6.1-sol", Effort: "max"},
-		{Model: "gpt-6.1-sol", Effort: "ultra"},
+		{Model: "gpt-6.2-sol", Effort: "medium"},
+		{Model: "gpt-6.2-sol", Effort: "high"},
+		{Model: "gpt-6.2-sol", Effort: "xhigh"},
+		{Model: "gpt-6.2-sol", Effort: "max"},
+		{Model: "gpt-6.2-sol", Effort: "ultra"},
 	},
 }
 
