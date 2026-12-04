@@ -354,7 +354,7 @@ Stdout содержит только YAML: результат или, с `--pref
 | Изоляция | Свой `CLAUDE_CONFIG_DIR` с копией `~/.claude/.credentials.json` (заданный снаружи `CLAUDE_CONFIG_DIR` берётся как есть), `--setting-sources project` | Свои `HOME` и `CODEX_HOME` на этап с копией `auth.json` и своим `config.toml` |
 | Скиллы | Только `always` и `onDemand` этапа, плагином этапа (`--plugin-dir`), имена `stage:<скилл>`. Скиллы `.claude/skills` дерева выключены через `skillOverrides` | Только `always` и `onDemand` этапа, в `$HOME/.agents/skills` этапа. Встроенные скиллы codex и скиллы дерева (`.codex/skills`, `.agents/skills`) выключены в `config.toml`. `always` подключается упоминанием `$<скилл>` |
 | Общая часть задания | Системный промпт: `--append-system-prompt-file` | Developer-сообщение: `developer_instructions` в `config.toml` (аргумент `-c` ограничен 128 КиБ) |
-| Цена | Из потока | По ценам OpenAI API (Standard, промпт длиннее 272K дороже) и usage каждого запроса из журнала сессии. Известны `gpt-6.1-sol`, `gpt-6.2-sol` и `gpt-6.1-terra`, у остальных моделей цена `$?` |
+| Цена | Из потока | По ценам OpenAI API (Standard, промпт длиннее 272K дороже) и usage каждого запроса из журнала сессии. Известны `gpt-6.1-sol`, `gpt-6.2-sol`, `gpt-6.2-astra` и `gpt-6.1-terra`, у остальных моделей цена `$?` |
 | Размер контекста | Пик `usage` запросов в потоке | Пик по журналу сессии |
 | Лимиты подписки | Событие `rate_limit_event`, окна `unifiedWindows` | Запись `token_count` журнала сессии, поле `rate_limits` (в потоке `--json` их нет) |
 | Сессия этапа | `projects/<каталог>/<id>.jsonl` в `CLAUDE_CONFIG_DIR` | `config.toml`, `rules/` и `sessions/` в `CODEX_HOME` этапа; usage запросов — в `cost.json` |

@@ -226,9 +226,11 @@ func codex(b brief, argv []string, prompt string) int {
 	}
 	sessions := filepath.Join(codexHome, "sessions", "2026", "11", "05")
 	must(os.MkdirAll(sessions, 0o777))
-	must(os.WriteFile(filepath.Join(sessions, "rollout-stub.jsonl"), []byte(session), 0o666))
+	// Журнал назван id треда, как у codex: по имени его находит драйвер.
+	thread := "stub-" + b.Stage
+	must(os.WriteFile(filepath.Join(sessions, "rollout-1-"+thread+".jsonl"), []byte(session), 0o666))
 
-	emit(m{"type": "thread.started", "thread_id": "stub-" + b.Stage})
+	emit(m{"type": "thread.started", "thread_id": thread})
 	emit(m{"type": "turn.started"})
 	extraEvents()
 	if os.Getenv("STUB_FAIL_STAGE") == b.Stage {
