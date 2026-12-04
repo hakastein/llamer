@@ -298,7 +298,8 @@ func (s *Stage) brief() *harness.Brief {
 		}
 	}
 	b := &harness.Brief{Stage: s.ID(), Driver: s.driver, Name: s.Name(), Siblings: siblings, JournalDir: s.Journal().Dir,
-		BaseSha: m.BaseSha(), DiffPath: m.DiffPath, Revs: m.Diff.Revs, RelatedRequired: s.relatedRequired, Commands: s.commands}
+		BaseSha: m.BaseSha(), DiffPath: m.DiffPath, Revs: m.Diff.Revs, RelatedRequired: s.relatedRequired, Commands: s.commands,
+		Scale: s.tk.Config.Scale}
 	if s.threads {
 		b.Threads = m.OpenThreads()
 	}

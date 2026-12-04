@@ -26,8 +26,6 @@ const (
 	File = ".llamer.json"
 	// LocalFile — личный конфиг рядом с конфигом проекта: накладывается на него, в репозиторий не идёт.
 	LocalFile = ".llamer.local.json"
-	// LevelCount — уровней глубины пять: оценщик выбирает номер, этап идёт моделью этого уровня на лестнице своего драйвера.
-	LevelCount = 5
 	// Assessed — уровень этапа «глубина от оценщика».
 	Assessed = 0
 )
@@ -124,6 +122,10 @@ type Config struct {
 	Drivers    map[string]Driver
 	Levels     map[string][]Level // лестница уровней каждого драйвера: уровень N — элемент N-1
 	Stages     []*Stage           // встроенные первыми, свои — в порядке конфига
+	// Scale — шкала оценщика, уровни от 1 до Scale: самая короткая лестница среди
+	// драйверов этапов с уровнем от оценщика, чтобы любой вердикт лёг на каждую.
+	// Ступени выше шкалы на более длинной лестнице этап берёт только явным `level`.
+	Scale int
 }
 
 // Stage — этап по ключу.
@@ -306,7 +308,7 @@ func prompt(raw *rawPrompt, base Prompt) Prompt {
 // propertyNames место последнего проверенного ключа корня, а не `stages`.
 var stageName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-func (r reader) stage(key string, raw *rawStage, base Prompt, driver string) *Stage {
+func (r reader) stage(key string, raw *rawStage, base Prompt, driver string, levels map[string][]Level) *Stage {
 	path := "stages." + key
 	if !stageName.MatchString(key) {
 		r.fail(path, "имя этапа не подходит под "+stageName.String())
@@ -332,11 +334,24 @@ func (r reader) stage(key string, raw *rawStage, base Prompt, driver string) *St
 			s.Paths = b.paths
 		}
 	}
+	top := len(levels[s.Drivers[0]])
+	for _, d := range s.Drivers[1:] {
+		top = min(top, len(levels[d]))
+	}
 	switch level := raw.Level.(type) {
 	case float64:
 		s.Level = int(level)
+		if s.Level < 1 || s.Level > top {
+			r.fail(path+".level", levelChoices(key, top))
+		}
 	case string:
+		if level != "assessed" || !assessable(key) {
+			r.fail(path+".level", levelChoices(key, top))
+		}
 		s.Level = Assessed
+	}
+	if s.Level > top {
+		r.fail(path+".level", fmt.Sprintf("встроенный уровень %d выше лестницы драйвера: %s", s.Level, levelChoices(key, top)))
 	}
 	if raw.Paths != nil {
 		s.Paths = *raw.Paths
@@ -366,6 +381,44 @@ func (r reader) stage(key string, raw *rawStage, base Prompt, driver string) *St
 		r.fail(path+".skills", "скилл в обоих списках, always и onDemand: "+strings.Join(both, ", "))
 	}
 	return s
+}
+
+// assessable — этап может идти на уровне оценщика: оценка и треды идут до вердикта.
+func assessable(key string) bool { return key != "assess" && key != "threads" }
+
+// levelChoices — допустимые уровни этапа: номера до верха самой короткой лестницы его драйверов.
+func levelChoices(key string, top int) string {
+	numbers := "1"
+	if top > 1 {
+		numbers = fmt.Sprintf("1–%d", top)
+	}
+	if assessable(key) {
+		return "одно из assessed, " + numbers
+	}
+	return "одно из " + numbers
+}
+
+// scale — шкала оценщика: самая короткая лестница среди драйверов этапов на
+// его уровне; нет таких этапов — среди драйверов всех этапов.
+func scale(stages []*Stage, levels map[string][]Level) int {
+	shortest := func(assessedOnly bool) int {
+		top := 0
+		for _, s := range stages {
+			if assessedOnly && s.Level != Assessed {
+				continue
+			}
+			for _, d := range s.Drivers {
+				if top == 0 || len(levels[d]) < top {
+					top = len(levels[d])
+				}
+			}
+		}
+		return top
+	}
+	if top := shortest(true); top > 0 {
+		return top
+	}
+	return shortest(false)
 }
 
 // typeNames — типы JSON так, как их называет текст ошибки.
@@ -473,7 +526,7 @@ func Parse(data []byte, order []string, file string, env map[string]string, sour
 	}
 	var stages []*Stage
 	for _, key := range keys {
-		stages = append(stages, r.stage(key, raw.Stages[key], base, raw.Driver))
+		stages = append(stages, r.stage(key, raw.Stages[key], base, raw.Driver, levels))
 	}
 	skillPaths := make([]string, len(raw.SkillPaths))
 	for i, p := range raw.SkillPaths {
@@ -482,7 +535,8 @@ func Parse(data []byte, order []string, file string, env map[string]string, sour
 	if raw.Allow == nil {
 		raw.Allow = []string{}
 	}
-	return &Config{Source: source, SkillPaths: skillPaths, Allow: raw.Allow, Drivers: driverSettings, Levels: levels, Stages: stages}, nil
+	return &Config{Source: source, SkillPaths: skillPaths, Allow: raw.Allow, Drivers: driverSettings, Levels: levels, Stages: stages,
+		Scale: scale(stages, levels)}, nil
 }
 
 // stageOrder — ключи объекта `stages` в порядке текста: карта JSON его теряет.

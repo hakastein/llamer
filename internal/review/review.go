@@ -211,7 +211,8 @@ func (r *run) review() (bool, error) {
 		return false, nil
 	}
 
-	review := &report.Review{Journal: outcome.Journal, Materials: m, Stages: outcome.Records, Done: outcome.Done, MarkSha: req.HeadSha(), ElapsedMs: logx.SinceStart()}
+	review := &report.Review{Journal: outcome.Journal, Materials: m, Stages: outcome.Records, Done: outcome.Done, MarkSha: req.HeadSha(), ElapsedMs: logx.SinceStart(),
+		Scale: cfg.Scale}
 	unpublished, failures := delivery.Deliver(review)
 	for _, line := range review.Repeats() {
 		logx.Log(line)
