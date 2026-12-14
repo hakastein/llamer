@@ -237,7 +237,7 @@ func (r *run) review() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	outcome, err := stages.Run(&stages.Toolkit{Context: r.ctx, Artifacts: r.artifacts, Router: rt, Materials: m, Library: library,
+	outcome, err := stages.Run(&stages.Toolkit{Context: r.ctx, Artifacts: r.artifacts, Router: rt, Readiness: r.ready.readiness, Materials: m, Library: library,
 		Config: cfg, Shared: shared})
 	if err != nil {
 		return false, err

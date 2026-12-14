@@ -124,6 +124,9 @@
         },
         {
           "$ref": "#/$defs/compositeDriver"
+        },
+        {
+          "$ref": "#/$defs/parallelDriver"
         }
       ]
     },
@@ -203,6 +206,33 @@
           "enum": [
             "run",
             "stage"
+          ]
+        }
+      }
+    },
+    "parallelDriver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "candidates"
+      ],
+      "properties": {
+        "type": {
+          "const": "parallel"
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "require": {
+          "enum": [
+            "any",
+            "all"
           ]
         }
       }

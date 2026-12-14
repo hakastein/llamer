@@ -142,11 +142,40 @@ func TestParseErrors(t *testing.T) {
 			"version": 3, "driver": "main",
 			"drivers": obj{"main": obj{"type": "claude", "scope": "stage"}},
 		}},
-		{"type parallel rejected", obj{
-			"version": 3, "driver": "pool",
+		{"parallel require invalid", obj{
+			"version": 3, "driver": "a",
 			"drivers": obj{
-				"c1":   obj{"type": "claude"},
-				"pool": obj{"type": "parallel", "candidates": []string{"c1"}},
+				"a":    obj{"type": "claude"},
+				"b":    obj{"type": "codex"},
+				"dual": obj{"type": "parallel", "candidates": []string{"a", "b"}, "require": "most"},
+			},
+			"stages": obj{"logic": obj{"driver": "dual"}},
+		}},
+		{"parallel with scope", obj{
+			"version": 3, "driver": "a",
+			"drivers": obj{
+				"a":    obj{"type": "claude"},
+				"b":    obj{"type": "codex"},
+				"dual": obj{"type": "parallel", "candidates": []string{"a", "b"}, "scope": "run"},
+			},
+			"stages": obj{"logic": obj{"driver": "dual"}},
+		}},
+		{"parallel nested in fallback", obj{
+			"version": 3, "driver": "a",
+			"drivers": obj{
+				"a":    obj{"type": "claude"},
+				"b":    obj{"type": "codex"},
+				"dual": obj{"type": "parallel", "candidates": []string{"a", "b"}},
+				"top":  obj{"type": "fallback", "candidates": []string{"dual", "a"}},
+			},
+			"stages": obj{"logic": obj{"driver": "top"}},
+		}},
+		{"parallel inherited by service stages from root driver", obj{
+			"version": 3, "driver": "dual",
+			"drivers": obj{
+				"a":    obj{"type": "claude"},
+				"b":    obj{"type": "codex"},
+				"dual": obj{"type": "parallel", "candidates": []string{"a", "b"}},
 			},
 		}},
 		{"balance with composite candidate", obj{
@@ -208,6 +237,104 @@ func TestParseErrors(t *testing.T) {
 			_, err := parseObj(t, c.raw, file, nil)
 			var cfgErr *config.Error
 			require.ErrorAs(t, err, &cfgErr)
+		})
+	}
+}
+
+func TestParallelRoutesAndServiceStageRejection(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), ".llamer.json")
+
+	// parallel на разбирающем этапе: require по умолчанию any, явный all, InstanceName.
+	raw := obj{
+		"version": 3,
+		"driver":  "a",
+		"drivers": obj{
+			"a":        obj{"type": "claude", "levels": testLevels("a")[:3]},
+			"b":        obj{"type": "claude", "levels": testLevels("b")[:4]},
+			"c":        obj{"type": "codex", "levels": testLevels("c")},
+			"pool-ab":  obj{"type": "balance", "candidates": []string{"a", "b"}},
+			"dual-any": obj{"type": "parallel", "candidates": []string{"pool-ab", "c"}},
+			"dual-all": obj{"type": "parallel", "candidates": []string{"a", "c"}, "require": "all"},
+		},
+		"stages": obj{
+			"logic":   obj{"driver": "dual-any", "level": 3},
+			"quality": obj{"driver": "dual-all", "level": 2},
+		},
+	}
+	cfg, err := parseObj(t, raw, file, nil)
+	require.NoError(t, err)
+
+	branches, req, ok := cfg.Graph.Branches("dual-any")
+	require.True(t, ok)
+	assert.Equal(t, []string{"pool-ab", "c"}, branches)
+	assert.Equal(t, router.RequireAny, req)
+
+	branchesAll, reqAll, ok := cfg.Graph.Branches("dual-all")
+	require.True(t, ok)
+	assert.Equal(t, []string{"a", "c"}, branchesAll)
+	assert.Equal(t, router.RequireAll, reqAll)
+
+	assert.Equal(t, "logic·pool-ab", cfg.InstanceName(cfg.Stage("logic"), "pool-ab"))
+	assert.Equal(t, "logic·c", cfg.InstanceName(cfg.Stage("logic"), "c"))
+	assert.Equal(t, "comments", cfg.InstanceName(cfg.Stage("comments"), "a"))
+
+	// Верх лестницы на parallel(balance(a, b), c) — минимум по a (3), b (4), c (5).
+	tooHigh := obj{
+		"version": 3,
+		"driver":  "c",
+		"drivers": obj{
+			"a":       obj{"type": "claude", "levels": testLevels("a")[:3]},
+			"b":       obj{"type": "claude", "levels": testLevels("b")[:4]},
+			"c":       obj{"type": "codex", "levels": testLevels("c")},
+			"pool-ab": obj{"type": "balance", "candidates": []string{"a", "b"}},
+			"dual":    obj{"type": "parallel", "candidates": []string{"pool-ab", "c"}},
+		},
+		"stages": obj{
+			"logic": obj{"driver": "dual", "level": 4},
+		},
+	}
+	_, err = parseObj(t, tooHigh, file, nil)
+	var cfgErr *config.Error
+	require.ErrorAs(t, err, &cfgErr)
+
+	// Каждый служебный этап отклоняет parallel — и явно, и через корневой driver.
+	for _, svc := range config.ServiceStages {
+		t.Run("explicit "+svc, func(t *testing.T) {
+			r := obj{
+				"version": 3,
+				"driver":  "a",
+				"drivers": obj{
+					"a":    obj{"type": "claude"},
+					"b":    obj{"type": "codex"},
+					"dual": obj{"type": "parallel", "candidates": []string{"a", "b"}},
+				},
+				"stages": obj{svc: obj{"driver": "dual"}},
+			}
+			_, err := parseObj(t, r, file, nil)
+			var ce *config.Error
+			require.ErrorAs(t, err, &ce)
+		})
+		t.Run("inherited "+svc, func(t *testing.T) {
+			st := obj{}
+			for _, other := range config.ServiceStages {
+				if other != svc {
+					st[other] = obj{"driver": "a"}
+				}
+			}
+			r := obj{
+				"version": 3,
+				"driver":  "dual",
+				"drivers": obj{
+					"a":    obj{"type": "claude"},
+					"b":    obj{"type": "codex"},
+					"dual": obj{"type": "parallel", "candidates": []string{"a", "b"}},
+				},
+				"stages": st,
+			}
+			_, err := parseObj(t, r, file, nil)
+			var ce *config.Error
+			require.ErrorAs(t, err, &ce)
 		})
 	}
 }

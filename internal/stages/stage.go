@@ -27,6 +27,7 @@ type Toolkit struct {
 	Context   context.Context
 	Artifacts *artifacts.Run
 	Router    *router.Router
+	Readiness *router.Readiness
 	Materials *materials.Materials
 	Library   *skills.Library
 	Config    *config.Config
@@ -43,6 +44,7 @@ var findingCommands = []string{"finding", "amend", "batch", "list", "blame"}
 type Stage struct {
 	tk              *Toolkit
 	settings        *config.Stage
+	route           string
 	name            string
 	templateKey     string
 	projectMemory   bool
@@ -60,13 +62,13 @@ type Stage struct {
 	markResponded sync.Once
 }
 
-func newStage(tk *Toolkit, settings *config.Stage) *Stage {
-	return &Stage{tk: tk, settings: settings, templateKey: settings.Key, relatedRequired: true,
+func newStage(tk *Toolkit, settings *config.Stage, route string) *Stage {
+	return &Stage{tk: tk, settings: settings, route: route, templateKey: settings.Key, relatedRequired: true,
 		applies: func(*materials.Materials, *domain.State) bool { return true }, responding: make(chan struct{})}
 }
 
 // ID — имя экземпляра этапа.
-func (s *Stage) ID() string { return s.settings.Key }
+func (s *Stage) ID() string { return s.tk.Config.InstanceName(s.settings, s.route) }
 
 // Name — имя этапа в логе и артефактах.
 func (s *Stage) Name() string {
@@ -225,6 +227,19 @@ func (s *Stage) Run(assessed int, journal *domain.State) (err error) {
 		logx.Logf("этап «%s» не поднимается: %s", s.Name(), s.skipReason)
 		return nil
 	}
+	if s.tk.Readiness != nil {
+		if gaps, _ := s.tk.Readiness.Route(s.route); len(gaps) > 0 {
+			ids := make([]string, 0, len(gaps))
+			for _, g := range gaps {
+				if !slices.Contains(ids, g.ID) {
+					ids = append(ids, g.ID)
+				}
+			}
+			reason := "ветка не готова (" + strings.Join(ids, ", ") + ")"
+			logx.Logf("этап «%s» не запущен: %s", s.Name(), reason)
+			return s.Journal().RecordFailure(s.ID(), s.settings.Key, reason, nil)
+		}
+	}
 	level := s.settings.Level
 	if level == config.Assessed {
 		level = assessed
@@ -235,7 +250,7 @@ func (s *Stage) Run(assessed int, journal *domain.State) (err error) {
 	}
 	rung := func(p router.Profile) config.Level { return s.tk.Config.Levels[p.Name][level-1] }
 	n := 0
-	outcome, err := s.tk.Router.Run(s.tk.Context, s.settings.Driver,
+	outcome, err := s.tk.Router.Run(s.tk.Context, s.route,
 		func(p router.Profile) string { return rung(p).Model },
 		func(p router.Profile) (*agent.Outcome, error) {
 			n++
@@ -284,7 +299,7 @@ func (s *Stage) Run(assessed int, journal *domain.State) (err error) {
 		return err
 	}
 	if len(s.records) == 0 {
-		s.records = append(s.records, &cost.Stage{Name: s.Name(), Driver: s.settings.Driver, OK: outcome.OK, Reason: outcome.Reason, Outcome: outcome})
+		s.records = append(s.records, &cost.Stage{Name: s.Name(), Driver: s.route, OK: outcome.OK, Reason: outcome.Reason, Outcome: outcome})
 	}
 	last := s.records[len(s.records)-1]
 	if !last.OK {
@@ -326,7 +341,15 @@ func (s *Stage) judged(o *agent.Outcome, name, driver string) *cost.Stage {
 // строке отбивается сразу.
 func (s *Stage) brief(driver string) *harness.Brief {
 	m := s.tk.Materials
-	b := &harness.Brief{Stage: s.ID(), Driver: driver, Name: s.Name(), Siblings: []string{}, JournalDir: s.Journal().Dir,
+	siblings := []string{}
+	if branches, _, ok := s.tk.Config.Graph.Branches(s.settings.Driver); ok {
+		for _, branch := range branches {
+			if branch != s.route {
+				siblings = append(siblings, s.tk.Config.InstanceName(s.settings, branch))
+			}
+		}
+	}
+	b := &harness.Brief{Stage: s.ID(), Driver: driver, Name: s.Name(), Siblings: siblings, JournalDir: s.Journal().Dir,
 		BaseSha: m.BaseSha(), DiffPath: m.DiffPath, Revs: m.Diff.Revs, RelatedRequired: s.relatedRequired, Commands: s.commands,
 		Scale: s.tk.Config.Scale}
 	if s.threads {
@@ -339,7 +362,8 @@ func withBase(commands ...string) []string { return append(commands, "diff", "st
 
 // NewAssess — оценщик: природа правки, риск и уровень, на котором пойдёт разбор.
 func NewAssess(tk *Toolkit) *Stage {
-	s := newStage(tk, tk.Config.Stage("assess"))
+	settings := tk.Config.Stage("assess")
+	s := newStage(tk, settings, settings.Driver)
 	s.name = "оценщик"
 	s.commands = withBase("assess")
 	s.values = func(m *materials.Materials, _ *domain.State) map[string]string {
@@ -350,7 +374,8 @@ func NewAssess(tk *Toolkit) *Stage {
 
 // NewThreads — треды: сверяет наши открытые треды прошлых прогонов с текущим кодом.
 func NewThreads(tk *Toolkit) *Stage {
-	s := newStage(tk, tk.Config.Stage("threads"))
+	settings := tk.Config.Stage("threads")
+	s := newStage(tk, settings, settings.Driver)
 	s.name = "треды"
 	s.commands = withBase("resolve", "thread", "list", "batch", "blame")
 	s.threads = true
@@ -385,8 +410,8 @@ var analysisTraits = map[string]traits{
 
 // NewAnalysis — разбирающий этап, встроенный или свой из конфига. У встроенного
 // свой шаблон, у своего — общий `analysis` с задачей из конфига.
-func NewAnalysis(tk *Toolkit, settings *config.Stage) *Stage {
-	s := newStage(tk, settings)
+func NewAnalysis(tk *Toolkit, settings *config.Stage, route string) *Stage {
+	s := newStage(tk, settings, route)
 	t, ok := analysisTraits[settings.Key]
 	if !ok {
 		t = analysisTraits["logic"]
@@ -436,27 +461,29 @@ func NewAnalysis(tk *Toolkit, settings *config.Stage) *Stage {
 
 // NewDedupe — дедупликация: помечает находки разных этапов про одно место и одну причину.
 func NewDedupe(tk *Toolkit) *Stage {
-	s := newStage(tk, tk.Config.Stage("dedupe"))
+	settings := tk.Config.Stage("dedupe")
+	s := newStage(tk, settings, settings.Driver)
 	s.name = "дедупликация"
 	s.commands = withBase("dupe", "list", "batch", "blame")
 	s.applies = func(_ *materials.Materials, j *domain.State) bool { return len(j.Findings) > 1 }
 	s.skipReason = "находок меньше двух — дублировать нечему"
 	s.values = func(_ *materials.Materials, j *domain.State) map[string]string {
-		return map[string]string{"STAGES": FormatStages(tk.Config.AnalysisStages()), "FINDINGS": formatFindings(plain(j.Findings))}
+		return map[string]string{"STAGES": FormatStages(tk.Config), "FINDINGS": formatFindings(plain(j.Findings))}
 	}
 	return s
 }
 
 // NewSkeptic — скептик: вердикт по каждой уцелевшей находке, вес в обе стороны.
 func NewSkeptic(tk *Toolkit) *Stage {
-	s := newStage(tk, tk.Config.Stage("skeptic"))
+	settings := tk.Config.Stage("skeptic")
+	s := newStage(tk, settings, settings.Driver)
 	s.name = "скептик"
 	s.projectMemory = true
 	s.commands = withBase("verdict", "list", "blame", "batch")
 	s.applies = func(_ *materials.Materials, j *domain.State) bool { return len(j.Kept()) > 0 }
 	s.skipReason = "после дедупликации находок не осталось"
 	s.values = func(m *materials.Materials, j *domain.State) map[string]string {
-		return map[string]string{"STAGES": FormatStages(tk.Config.AnalysisStages()), "FINDINGS": formatFindings(findingContexts(j.Kept(), m.Cwd)),
+		return map[string]string{"STAGES": FormatStages(tk.Config), "FINDINGS": formatFindings(findingContexts(j.Kept(), m.Cwd)),
 			"PACK": m.RenderPack(true)}
 	}
 	return s

@@ -6,6 +6,7 @@ import (
 	"github.com/hakastein/llamer/internal/domain"
 	"github.com/hakastein/llamer/internal/logx"
 	"github.com/hakastein/smith/cost"
+	"github.com/hakastein/smith/router"
 )
 
 // Outcome — итог прогона этапов: единственное, что пересекает границу pipeline → cli.
@@ -16,7 +17,7 @@ type Outcome struct {
 	Failure *cost.Stage
 	// Records — записи отработавших этапов: стоимость, токены, длительность.
 	Records []*cost.Stage
-	// Done — ключи этапов, отработавших хотя бы одним экземпляром.
+	// Done — ключи этапов, считающихся выполненными (для parallel с require: all — все ветки OK).
 	Done map[string]bool
 }
 
@@ -43,14 +44,20 @@ func Run(tk *Toolkit) (*Outcome, error) {
 				failure = last
 			}
 		}
-		return &Outcome{Journal: fold(opening), Failure: failure, Records: records(opening), Done: done(opening)}, nil
+		return &Outcome{Journal: fold(opening), Failure: failure, Records: records(opening), Done: done(opening, tk.Config.Graph)}, nil
 	}
 	logx.Logf("оценка: %s, риск %s, уровень %d", assessment.Nature, assessment.Risk, assessment.Level)
 
 	level := assessment.Level
 	var review []*Stage
 	for _, settings := range tk.Config.AnalysisStages() {
-		review = append(review, NewAnalysis(tk, settings))
+		if branches, _, ok := tk.Config.Graph.Branches(settings.Driver); ok {
+			for _, branch := range branches {
+				review = append(review, NewAnalysis(tk, settings, branch))
+			}
+		} else {
+			review = append(review, NewAnalysis(tk, settings, settings.Driver))
+		}
 	}
 	leader := review[0]
 	for _, s := range review {
@@ -73,7 +80,7 @@ func Run(tk *Toolkit) (*Outcome, error) {
 		return nil, err
 	}
 	all := append(prior, dedupe, skeptic)
-	return &Outcome{Journal: fold(all), Assessment: assessment, Records: records(all), Done: done(all)}, nil
+	return &Outcome{Journal: fold(all), Assessment: assessment, Records: records(all), Done: done(all, tk.Config.Graph)}, nil
 }
 
 // runWave — волна этапов, ведущий первым. Общую часть пакета ведущий пишет в
@@ -126,11 +133,26 @@ func records(stages []*Stage) []*cost.Stage {
 	return out
 }
 
-func done(stages []*Stage) map[string]bool {
-	out := map[string]bool{}
+func done(stages []*Stage, graph *router.Graph) map[string]bool {
+	total := map[string]int{}
+	okCount := map[string]int{}
+	routeOf := map[string]string{}
 	for _, s := range stages {
+		k := s.settings.Key
+		total[k]++
+		routeOf[k] = s.settings.Driver
 		if recs := s.Records(); len(recs) > 0 && recs[len(recs)-1].OK {
-			out[s.settings.Key] = true
+			okCount[k]++
+		}
+	}
+	out := map[string]bool{}
+	for k, n := range total {
+		if _, req, ok := graph.Branches(routeOf[k]); ok && req == router.RequireAll {
+			if okCount[k] == n {
+				out[k] = true
+			}
+		} else if okCount[k] > 0 {
+			out[k] = true
 		}
 	}
 	return out

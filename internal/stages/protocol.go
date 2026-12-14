@@ -223,11 +223,18 @@ func listed(items []string) string {
 	return strings.Join(items, "")
 }
 
-// FormatStages — разбирающие этапы прогона одной фразой.
-func FormatStages(stages []*config.Stage) string {
-	names := make([]string, len(stages))
-	for i, s := range stages {
-		names[i] = s.Title
+// FormatStages — разбирающие этапы прогона одной фразой: этап на parallel-маршруте
+// назван каждым экземпляром.
+func FormatStages(cfg *config.Config) string {
+	var names []string
+	for _, s := range cfg.AnalysisStages() {
+		if branches, _, ok := cfg.Graph.Branches(s.Driver); ok {
+			for _, b := range branches {
+				names = append(names, s.Title+" ("+cfg.InstanceName(s, b)+")")
+			}
+		} else {
+			names = append(names, s.Title)
+		}
 	}
 	return listed(names)
 }

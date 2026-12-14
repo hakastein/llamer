@@ -291,6 +291,7 @@ func buildToolkit(t *testing.T, opts kitOpts) *stages.Toolkit {
 		Context:   ctx,
 		Artifacts: runArt,
 		Router:    rt,
+		Readiness: ready,
 		Materials: m,
 		Library:   lib,
 		Config:    cfg,
@@ -1119,4 +1120,296 @@ func TestContextCancellationMidStage(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Nil(t, drv.callOf("dedupe"))
 	assert.Nil(t, drv.callOf("skeptic"))
+}
+
+func TestParallelBranchesSiblingsAndFolding(t *testing.T) {
+	isolateGit(t)
+	cfgJSON := `{
+		"version": 3,
+		"driver": "a",
+		"drivers": {
+			"a": {"type": "claude", "bin": "a"},
+			"b": {"type": "codex", "bin": "b"},
+			"dual": {"type": "parallel", "candidates": ["a", "b"]}
+		},
+		"stages": {
+			"logic": {"driver": "dual"}
+		}
+	}`
+	drvA := newFakeDriver("a", map[string]stageHandler{
+		"logic·a": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+			tel.Accept(&agent.Event{Start: true})
+			_ = j.Append(&domain.FindingEvent{
+				Meta: domain.Meta{Stage: brief.Stage, Driver: brief.Driver},
+				File: "src/Fresh.php", Line: 1, LineEnd: 1, Severity: "major", Text: "from a",
+			})
+			_ = j.Append(&domain.Summary{Meta: domain.Meta{Stage: brief.Stage, Driver: brief.Driver}, Text: "sum a"})
+			return &agent.Outcome{OK: true, Model: args.Model, Effort: args.Effort}, nil
+		},
+	})
+	drvB := newFakeDriver("b", map[string]stageHandler{
+		"logic·b": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+			tel.Accept(&agent.Event{Start: true})
+			_ = j.Append(&domain.FindingEvent{
+				Meta: domain.Meta{Stage: brief.Stage, Driver: brief.Driver},
+				File: "src/Fresh.php", Line: 2, LineEnd: 2, Severity: "minor", Text: "from b",
+			})
+			_ = j.Append(&domain.Summary{Meta: domain.Meta{Stage: brief.Stage, Driver: brief.Driver}, Text: "sum b"})
+			return &agent.Outcome{OK: true, Model: args.Model, Effort: args.Effort}, nil
+		},
+	})
+
+	out, err := stages.Run(buildToolkit(t, kitOpts{
+		cfgJSON: cfgJSON,
+		drivers: map[string]*fakeDriver{"a": drvA, "b": drvB},
+	}))
+	require.NoError(t, err)
+	assert.True(t, out.OK())
+	assert.True(t, out.Done["logic"])
+
+	callA := drvA.callOf("logic·a")
+	callB := drvB.callOf("logic·b")
+	require.NotNil(t, callA)
+	require.NotNil(t, callB)
+	assert.Equal(t, "logic·a", callA.Args.Name)
+	assert.Equal(t, "logic·b", callB.Args.Name)
+	assert.Equal(t, []string{"logic·b"}, callA.Brief.Siblings)
+	assert.Equal(t, []string{"logic·a"}, callB.Brief.Siblings)
+
+	require.Len(t, out.Journal.Surviving(), 2)
+	var stagesFound []string
+	for _, f := range out.Journal.Surviving() {
+		stagesFound = append(stagesFound, f.Stage)
+	}
+	assert.ElementsMatch(t, []string{"logic·a", "logic·b"}, stagesFound)
+
+	// Дедупликация и скептик получают имена экземпляров.
+	dedupeCall := drvA.callOf("dedupe")
+	require.NotNil(t, dedupeCall)
+	assert.Contains(t, dedupeCall.Args.Prompt, "logic·a")
+	assert.Contains(t, dedupeCall.Args.Prompt, "logic·b")
+	skepticCall := drvA.callOf("skeptic")
+	require.NotNil(t, skepticCall)
+	assert.Contains(t, skepticCall.Args.Prompt, "logic·a")
+	assert.Contains(t, skepticCall.Args.Prompt, "logic·b")
+}
+
+func TestParallelOverPoolsAndBranchFailover(t *testing.T) {
+	isolateGit(t)
+	cfgJSON := `{
+		"version": 3,
+		"driver": "b1",
+		"drivers": {
+			"a1": {"type": "claude", "bin": "a1"},
+			"a2": {"type": "claude", "bin": "a2"},
+			"b1": {"type": "codex", "bin": "b1"},
+			"pool-a": {"type": "fallback", "candidates": ["a1", "a2"]},
+			"pool-b": {"type": "balance", "candidates": ["b1"]},
+			"dual": {"type": "parallel", "candidates": ["pool-a", "pool-b"]}
+		},
+		"stages": {
+			"logic": {"driver": "dual"}
+		}
+	}`
+	drvA1 := newFakeDriver("a1", map[string]stageHandler{
+		"logic·pool-a": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+			return &agent.Outcome{OK: false, Reason: "rate_limit", Model: args.Model, Effort: args.Effort}, nil
+		},
+	})
+	drvA2 := newFakeDriver("a2", nil)
+	drvB1 := newFakeDriver("b1", nil)
+
+	out, err := stages.Run(buildToolkit(t, kitOpts{
+		cfgJSON: cfgJSON,
+		drivers: map[string]*fakeDriver{"a1": drvA1, "a2": drvA2, "b1": drvB1},
+	}))
+	require.NoError(t, err)
+	assert.True(t, out.OK())
+	assert.True(t, out.Done["logic"])
+	assert.Empty(t, out.Journal.Failures)
+
+	callA1 := drvA1.callOf("logic·pool-a")
+	callA2 := drvA2.callOf("logic·pool-a")
+	callB1 := drvB1.callOf("logic·pool-b")
+	require.NotNil(t, callA1)
+	require.NotNil(t, callA2)
+	require.NotNil(t, callB1)
+	assert.Equal(t, "logic·pool-a", callA1.Args.Name)
+	assert.Equal(t, "a1", callA1.Brief.Driver)
+	assert.Equal(t, "logic·pool-a-2", callA2.Args.Name)
+	assert.Equal(t, "a2", callA2.Brief.Driver)
+	assert.Equal(t, "logic·pool-b", callB1.Args.Name)
+	assert.Equal(t, "b1", callB1.Brief.Driver)
+	assert.Equal(t, []string{"logic·pool-b"}, callA2.Brief.Siblings)
+	assert.Equal(t, []string{"logic·pool-a"}, callB1.Brief.Siblings)
+
+	var poolARecs []*cost.Stage
+	for _, r := range out.Records {
+		if r.Name == "logic·pool-a" || r.Name == "logic·pool-a-2" {
+			poolARecs = append(poolARecs, r)
+		}
+	}
+	require.Len(t, poolARecs, 2)
+	assert.Equal(t, "logic·pool-a", poolARecs[0].Name)
+	assert.Equal(t, "a1", poolARecs[0].Driver)
+	assert.False(t, poolARecs[0].OK)
+	assert.Equal(t, "logic·pool-a-2", poolARecs[1].Name)
+	assert.Equal(t, "a2", poolARecs[1].Driver)
+	assert.True(t, poolARecs[1].OK)
+}
+
+func TestParallelRequireAnyAndAll(t *testing.T) {
+	isolateGit(t)
+
+	// any: ветка b не готова (config-env gap) → драйвер b не вызван, StageFailed в журнале, Done[logic]=true.
+	t.Run("any with unready branch", func(t *testing.T) {
+		cfgJSON := `{
+			"version": 3,
+			"driver": "a",
+			"drivers": {
+				"a": {"type": "claude", "bin": "a"},
+				"b": {"type": "claude", "bin": "b", "env": {"CLAUDE_CONFIG_DIR": "${MISSING_BRANCH_DIR}"}},
+				"dual": {"type": "parallel", "candidates": ["a", "b"], "require": "any"}
+			},
+			"stages": {
+				"logic": {"driver": "dual"}
+			}
+		}`
+		drvA := newFakeDriver("a", nil)
+		drvB := newFakeDriver("b", nil)
+		out, err := stages.Run(buildToolkit(t, kitOpts{
+			cfgJSON: cfgJSON,
+			drivers: map[string]*fakeDriver{"a": drvA, "b": drvB},
+		}))
+		require.NoError(t, err)
+		assert.True(t, out.OK())
+		assert.True(t, out.Done["logic"])
+		assert.Empty(t, drvB.recorded())
+		for _, r := range out.Records {
+			assert.NotEqual(t, "logic·b", r.Name)
+		}
+		require.Len(t, out.Journal.Failures, 1)
+		assert.Equal(t, "logic·b", out.Journal.Failures[0].Stage)
+		assert.Equal(t, "logic", out.Journal.Failures[0].Key)
+		assert.NotEqual(t, "rate_limit", out.Journal.Failures[0].Reason)
+	})
+
+	// any: срыв одной ветки (other) → Done[logic]=true; срыв обеих → Done[logic]=false.
+	t.Run("any one fails and both fail", func(t *testing.T) {
+		cfgJSON := `{
+			"version": 3,
+			"driver": "ok",
+			"drivers": {
+				"ok": {"type": "claude", "bin": "ok"},
+				"a": {"type": "claude", "bin": "a"},
+				"b": {"type": "codex", "bin": "b"},
+				"dual": {"type": "parallel", "candidates": ["a", "b"], "require": "any"}
+			},
+			"stages": {
+				"logic": {"driver": "dual"}
+			}
+		}`
+		failOther := func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+			return &agent.Outcome{OK: false, Reason: "other", Model: args.Model}, nil
+		}
+		outOne, err := stages.Run(buildToolkit(t, kitOpts{
+			cfgJSON: cfgJSON,
+			drivers: map[string]*fakeDriver{
+				"ok": newFakeDriver("ok", nil),
+				"a":  newFakeDriver("a", nil),
+				"b":  newFakeDriver("b", map[string]stageHandler{"logic·b": failOther}),
+			},
+		}))
+		require.NoError(t, err)
+		assert.True(t, outOne.Done["logic"])
+		require.Len(t, outOne.Journal.Failures, 1)
+		assert.Equal(t, "logic·b", outOne.Journal.Failures[0].Stage)
+
+		outBoth, err := stages.Run(buildToolkit(t, kitOpts{
+			cfgJSON: cfgJSON,
+			drivers: map[string]*fakeDriver{
+				"ok": newFakeDriver("ok", nil),
+				"a":  newFakeDriver("a", map[string]stageHandler{"logic·a": failOther}),
+				"b":  newFakeDriver("b", map[string]stageHandler{"logic·b": failOther}),
+			},
+		}))
+		require.NoError(t, err)
+		assert.False(t, outBoth.Done["logic"])
+		assert.Len(t, outBoth.Journal.Failures, 2)
+	})
+
+	// all: срыв b → нет Done[logic]; обе OK → Done[logic]=true.
+	t.Run("all one fails vs both ok", func(t *testing.T) {
+		cfgJSON := `{
+			"version": 3,
+			"driver": "ok",
+			"drivers": {
+				"ok": {"type": "claude", "bin": "ok"},
+				"a": {"type": "claude", "bin": "a"},
+				"b": {"type": "codex", "bin": "b"},
+				"dual": {"type": "parallel", "candidates": ["a", "b"], "require": "all"}
+			},
+			"stages": {
+				"logic": {"driver": "dual"}
+			}
+		}`
+		failOther := func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+			return &agent.Outcome{OK: false, Reason: "other", Model: args.Model}, nil
+		}
+		outFail, err := stages.Run(buildToolkit(t, kitOpts{
+			cfgJSON: cfgJSON,
+			drivers: map[string]*fakeDriver{
+				"ok": newFakeDriver("ok", nil),
+				"a":  newFakeDriver("a", nil),
+				"b":  newFakeDriver("b", map[string]stageHandler{"logic·b": failOther}),
+			},
+		}))
+		require.NoError(t, err)
+		assert.False(t, outFail.Done["logic"])
+		require.Len(t, outFail.Journal.Failures, 1)
+
+		outOK, err := stages.Run(buildToolkit(t, kitOpts{
+			cfgJSON: cfgJSON,
+			drivers: map[string]*fakeDriver{
+				"ok": newFakeDriver("ok", nil),
+				"a":  newFakeDriver("a", nil),
+				"b":  newFakeDriver("b", nil),
+			},
+		}))
+		require.NoError(t, err)
+		assert.True(t, outOK.Done["logic"])
+		assert.Empty(t, outOK.Journal.Failures)
+	})
+
+	// Этап на parallel не поднялся по маскам → ни одного вызова, нет Done, нет StageFailed.
+	t.Run("skipped by path masks", func(t *testing.T) {
+		cfgJSON := `{
+			"version": 3,
+			"driver": "ok",
+			"drivers": {
+				"ok": {"type": "claude", "bin": "ok"},
+				"a": {"type": "claude", "bin": "a"},
+				"b": {"type": "claude", "bin": "b", "env": {"CLAUDE_CONFIG_DIR": "${MISSING_BRANCH_DIR}"}},
+				"dual": {"type": "parallel", "candidates": ["a", "b"], "require": "any"}
+			},
+			"stages": {
+				"docs": {"task": "Check docs.", "driver": "dual", "paths": ["docs/**"]}
+			}
+		}`
+		drvA := newFakeDriver("a", nil)
+		drvB := newFakeDriver("b", nil)
+		out, err := stages.Run(buildToolkit(t, kitOpts{
+			cfgJSON: cfgJSON,
+			drivers: map[string]*fakeDriver{
+				"ok": newFakeDriver("ok", nil),
+				"a":  drvA,
+				"b":  drvB,
+			},
+		}))
+		require.NoError(t, err)
+		assert.Empty(t, drvA.recorded())
+		assert.Empty(t, drvB.recorded())
+		assert.False(t, out.Done["docs"])
+		assert.Empty(t, out.Journal.Failures)
+	})
 }
