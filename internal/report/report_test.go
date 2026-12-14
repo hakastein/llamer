@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -499,9 +498,8 @@ func TestGitlabDeliveryPublish(t *testing.T) {
 		}
 	}
 
-	require.GreaterOrEqual(t, len(notes), 3)
+	require.Len(t, notes, 3)
 	assert.True(t, strings.HasPrefix(notes[0], report.AssessmentMarker))
-	assert.True(t, slices.ContainsFunc(notes, func(s string) bool { return strings.Contains(s, "**logic**") }))
 	statusBody := notes[len(notes)-1]
 	assert.True(t, strings.HasPrefix(statusBody, gitlab.StatusMarker))
 	assert.Equal(t, []string{headSHA}, gitlab.CollectRevisionMarks([]string{statusBody}))

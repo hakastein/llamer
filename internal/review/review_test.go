@@ -288,9 +288,11 @@ func TestPricesLoadedOnlyForNonClaudeDrivers(t *testing.T) {
 		assert.NotEmpty(t, rec["codex"].settings.Prices)
 	})
 
-	// Только claude → справочник цен не грузится (даже без локального prices).
+	// Только claude → справочник цен не грузится (локальный prices указан, чтобы при регрессии не ходить в сеть).
 	t.Run("claude only skips prices", func(t *testing.T) {
-		root := makeFeatureRepo(t, `{"version": 2, "driver": "claude"}`)
+		cfg, err := json.Marshal(map[string]any{"version": 2, "driver": "claude", "prices": litellm})
+		require.NoError(t, err)
+		root := makeFeatureRepo(t, string(cfg))
 		t.Chdir(root)
 
 		factories, rec := fakeFactories()

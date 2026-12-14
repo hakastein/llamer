@@ -210,6 +210,7 @@ func TestHarnessBatchCoercesJSON(t *testing.T) {
 
 func TestHarnessDupeAfterClockStepBack(t *testing.T) {
 	t.Parallel()
+	// Находки записаны, пока часы спешили на минуту: их `at` — в будущем.
 	s := stage(t, []string{"dupe", "list"}, stageOpts{name: "dedupe"})
 	found, err := json.Marshal(obj{
 		"type": "finding", "file": "src/A.php", "line": 2, "lineEnd": 2, "text": "t", "severity": "major",
@@ -225,6 +226,7 @@ func TestHarnessDupeAfterClockStepBack(t *testing.T) {
 
 func TestHarnessResolvedThreadKeepsFoldOrder(t *testing.T) {
 	t.Parallel()
+	// Файлы журнала читаются по имени: service.dedupe, service.threads, tests.
 	tests := stage(t, []string{"finding", "list"}, stageOpts{name: "tests"})
 	require.Equal(t, 0, tests.call(findingArgs("2")...).status)
 	require.Equal(t, 0, tests.call(findingArgs("3")...).status)
@@ -358,13 +360,24 @@ func TestReviewDiffMatchesPack(t *testing.T) {
 	d := makeDiffRepo(t)
 	pack := d.pack(t)
 
+	kept := section(pack, "src/Kept.php")
+	assert.Contains(t, kept, "\n    5  5\n")
+	assert.Contains(t, kept, "\n      -15\n   15 +fifteen\n")
+	assert.True(t, strings.HasSuffix(kept, "\n   25  25"))
+	assert.NotContains(t, kept, "\n    4  4\n")
+
+	gone := section(pack, "src/Gone.php")
+	for n := 1; n <= 30; n++ {
+		assert.Contains(t, gone, fmt.Sprintf("\n      -%d", n))
+	}
+
 	one := d.call(t, "diff", "src/Kept.php")
 	assert.Equal(t, 0, one.status, one.stderr)
-	assert.Equal(t, section(pack, "src/Kept.php")+"\n", one.stdout)
+	assert.Equal(t, kept+"\n", one.stdout)
 
 	several := d.call(t, "diff", "src/Gone.php", "src/Missing.php", "src/New.php")
 	assert.Equal(t, 0, several.status, several.stderr)
-	assert.Contains(t, several.stdout, section(pack, "src/Gone.php"))
+	assert.Contains(t, several.stdout, gone)
 	assert.Contains(t, several.stdout, "src/Missing.php")
 	assert.Contains(t, several.stdout, section(pack, "src/New.php"))
 }
@@ -392,9 +405,16 @@ func TestReviewDiffList(t *testing.T) {
 	d := makeDiffRepo(t)
 	out := d.call(t, "diff")
 	assert.Equal(t, 0, out.status, out.stderr)
-	for _, file := range []string{"src/Fresh.php", "src/Gone.php", "src/Kept.php", "src/New.php"} {
-		assert.Contains(t, out.stdout, file)
-	}
+	lines := strings.Split(strings.TrimSpace(out.stdout), "\n")
+	require.Len(t, lines, 4)
+	assert.Contains(t, lines[0], "src/Fresh.php")
+	assert.Contains(t, lines[0], "+2 −0")
+	assert.Contains(t, lines[1], "src/Gone.php")
+	assert.Contains(t, lines[1], "+0 −30")
+	assert.Contains(t, lines[2], "src/Kept.php")
+	assert.Contains(t, lines[2], "+1 −1")
+	assert.Contains(t, lines[3], "src/New.php")
+	assert.Contains(t, lines[3], "src/Old.php")
 	assert.Equal(t, 0, d.call(t, "diff", "--help").status)
 	assert.Equal(t, 0, d.call(t, "--help").status)
 }
