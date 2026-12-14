@@ -258,6 +258,7 @@ type (
 		MinRemaining float64           `json:"minRemaining"`
 		Candidates   []string          `json:"candidates"`
 		Scope        string            `json:"scope"`
+		Require      string            `json:"require"`
 	}
 	rawStage struct {
 		Task   string     `json:"task"`
@@ -340,7 +341,7 @@ func (r reader) expandPath(raw string, env map[string]string, base, path string)
 }
 
 func isCompositeType(typ string) bool {
-	return typ == router.Fallback || typ == router.Balance
+	return typ == router.Fallback || typ == router.Balance || typ == router.Parallel
 }
 
 func (r reader) driverNode(name string, raw *rawDriverNode, factories router.Factories, env map[string]string, base string) router.Node {
@@ -354,6 +355,7 @@ func (r reader) driverNode(name string, raw *rawDriverNode, factories router.Fac
 			Type:       raw.Type,
 			Candidates: slices.Clone(raw.Candidates),
 			Scope:      router.Scope(raw.Scope),
+			Require:    router.Require(raw.Require),
 		}
 	}
 	factory, ok := factories[raw.Type]
@@ -443,6 +445,14 @@ func (r reader) stage(key string, raw *rawStage, base Prompt, defaultDriver stri
 	leaves := graph.Leaves(driver)
 	if len(leaves) == 0 {
 		r.fail(path+".driver", "драйвер «"+driver+"» не объявлен в drivers")
+	}
+	if slices.Contains(ServiceStages, key) {
+		if _, _, ok := graph.Branches(driver); ok {
+			if raw.Driver == "" {
+				r.fail(path+".driver", "служебный этап не может идти на parallel-маршруте «"+driver+"» из корневого driver — задай этапу свой driver")
+			}
+			r.fail(path+".driver", "служебный этап не может идти на parallel-маршруте «"+driver+"»")
+		}
 	}
 	s := &Stage{Key: key, Title: "the " + key + " stage", Task: raw.Task, Driver: driver, Paths: []string{},
 		Level: Assessed, Allow: raw.Allow, Prompt: prompt(raw.Prompt, base)}
@@ -812,6 +822,14 @@ func (c *Config) AnalysisStages() []*Stage {
 		}
 	}
 	return out
+}
+
+// InstanceName — имя экземпляра этапа: `<ключ>·<ветка>` на parallel-маршруте, иначе ключ этапа.
+func (c *Config) InstanceName(stage *Stage, branch string) string {
+	if _, _, ok := c.Graph.Branches(stage.Driver); ok {
+		return stage.Key + "·" + branch
+	}
+	return stage.Key
 }
 
 // SkillsInUse — скиллы всех этапов конфига, обоих списков.

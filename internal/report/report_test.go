@@ -140,6 +140,41 @@ func TestStatusRevisionMark(t *testing.T) {
 	assert.Empty(t, gitlab.CollectRevisionMarks([]string{withUnpub.Status(unpub)}))
 }
 
+func TestParallelShortfallAndRevisionMark(t *testing.T) {
+	t.Parallel()
+	const head = "fedcba9876543210fedcba9876543210fedcba98"
+
+	// Done[logic] == true (require: any, одна ветка отработала) → notice, Failed == 0, метка ставится.
+	rAny := &report.Review{
+		Journal: &domain.State{
+			Assessment: &domain.Assessment{Nature: "behavioral", Risk: "low", Level: 1},
+			Failures:   []*domain.StageFailed{{Meta: domain.Meta{Stage: "logic·codex-pool"}, Key: "logic", Reason: "other"}},
+		},
+		Done:    map[string]bool{"logic": true},
+		MarkSha: head,
+	}
+	sfAny := rAny.Shortfall(nil)
+	assert.Len(t, sfAny.Notices, 1)
+	assert.Empty(t, sfAny.Gaps)
+	assert.Equal(t, 0, sfAny.Failed)
+	assert.Equal(t, []string{head}, gitlab.CollectRevisionMarks([]string{rAny.Status(nil)}))
+
+	// Done[logic] == false (require: all, одна ветка сорвалась) → gap, Failed == 1, метки нет.
+	rAll := &report.Review{
+		Journal: &domain.State{
+			Assessment: &domain.Assessment{Nature: "behavioral", Risk: "low", Level: 1},
+			Failures:   []*domain.StageFailed{{Meta: domain.Meta{Stage: "logic·codex-pool"}, Key: "logic", Reason: "other"}},
+		},
+		Done:    map[string]bool{},
+		MarkSha: head,
+	}
+	sfAll := rAll.Shortfall(nil)
+	assert.Empty(t, sfAll.Notices)
+	assert.Len(t, sfAll.Gaps, 1)
+	assert.Equal(t, 1, sfAll.Failed)
+	assert.Empty(t, gitlab.CollectRevisionMarks([]string{rAll.Status(nil)}))
+}
+
 func TestFindingsDeduplicateExactRepeats(t *testing.T) {
 	t.Parallel()
 	r := &report.Review{

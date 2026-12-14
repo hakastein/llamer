@@ -410,4 +410,67 @@ func TestPreflightPartialAndMissingEnv(t *testing.T) {
 		assert.True(t, doc.OK)
 		assert.Empty(t, doc.Gaps)
 	})
+
+	// parallel с неготовой веткой: при require=any preflight ok=true и прогон даёт notice,
+	// при require=all preflight ok=false с пробелом config-env.
+	t.Run("parallel unready branch any vs all", func(t *testing.T) {
+		cfgAny := `{
+			"version": 3,
+			"driver": "ok",
+			"drivers": {
+				"ok": {"type": "claude"},
+				"bad": {"type": "codex", "env": {"CODEX_HOME": "${NO_SUCH_CODEX}"}},
+				"dual": {"type": "parallel", "candidates": ["ok", "bad"], "require": "any"}
+			},
+			"stages": {"logic": {"driver": "dual"}}
+		}`
+		root := makeFeatureRepo(t, cfgAny)
+		t.Chdir(root)
+
+		factories, rec := fakeFactories()
+		var preOut bytes.Buffer
+		ok, err := review.Main(context.Background(), &review.Options{
+			Input: "revisions", Head: "worktree", Exclude: []string{"main"}, Preflight: true,
+		}, factories, &preOut)
+		require.NoError(t, err)
+		assert.True(t, ok)
+
+		var runOut bytes.Buffer
+		ok, err = review.Main(context.Background(), &review.Options{
+			Input: "revisions", Head: "worktree", Exclude: []string{"main"},
+		}, factories, &runOut)
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Empty(t, rec["codex"].cwds)
+
+		var res struct {
+			OK      bool     `yaml:"ok"`
+			Gaps    []string `yaml:"gaps"`
+			Notices []string `yaml:"notices"`
+		}
+		require.NoError(t, yaml.Unmarshal(runOut.Bytes(), &res))
+		assert.True(t, res.OK)
+		assert.Empty(t, res.Gaps)
+		assert.Len(t, res.Notices, 1)
+
+		cfgAll := strings.Replace(cfgAny, `"require": "any"`, `"require": "all"`, 1)
+		writeFile(t, root, ".llamer.json", cfgAll)
+		var allOut bytes.Buffer
+		ok, err = review.Main(context.Background(), &review.Options{
+			Input: "revisions", Head: "worktree", Exclude: []string{"main"}, Preflight: true,
+		}, factories, &allOut)
+		require.NoError(t, err)
+		assert.False(t, ok)
+
+		var allDoc struct {
+			OK   bool `yaml:"ok"`
+			Gaps []struct {
+				ID string `yaml:"id"`
+			} `yaml:"gaps"`
+		}
+		require.NoError(t, yaml.Unmarshal(allOut.Bytes(), &allDoc))
+		assert.False(t, allDoc.OK)
+		require.Len(t, allDoc.Gaps, 1)
+		assert.Equal(t, "config-env", allDoc.Gaps[0].ID)
+	})
 }

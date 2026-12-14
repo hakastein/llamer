@@ -107,8 +107,7 @@ llamer --mr https://gitlab.example.com/group/project/-/merge_requests/123 --publ
 - Подходящей метки нет или она совпадает с базой MR — разбирается весь MR.
 - Новых изменений после метки нет — этапы не запускаются. С `--publish gitlab` в MR ничего
   не пишется и статус прошлого прогона остаётся в силе; без него выходит результат без находок.
-- Этап сорвался, остановился командой `stop` или находка не опубликовалась — статус
-  публикуется без метки, и следующий `--since-last` считает от последней полной метки.
+- Этап сорвался (кроме сорванной или неготовой ветки `parallel` с `require: "any"`, когда другая ветка отработала), остановился командой `stop` или находка не опубликовалась — статус публикуется без метки, и следующий `--since-last` считает от последней полной метки.
 
 ### Коды выхода
 
@@ -116,8 +115,8 @@ Stdout содержит только YAML: результат или, с `--pref
 
 | Код | Когда |
 |---|---|
-| `0` | Прогон дошёл до результата. |
-| `1` | Ошибка аргументов, конфига, входа или проблема из preflight: прогон не начинался, stdout пуст, причина в stderr. Прогон сорвался (`ok: false`). В результате есть недостача (`gaps`). |
+| `0` | Прогон дошёл до результата без недостачи (в том числе с `notices`, например при срыве или неготовности одной из веток `parallel` с `require: "any"`). |
+| `1` | Ошибка аргументов, конфига, входа или проблема из preflight: прогон не начинался, stdout пуст, причина в stderr. Прогон сорвался (`ok: false`). В результате есть недостача (`gaps`) — в том числе срыв любой ветки `parallel` с `require: "all"` или срыв всех веток при `require: "any"`. |
 | `130`, `143` | Прогон прерван SIGINT или SIGTERM. |
 
 При прерывании LLaMer останавливает этапы вместе с их процессами и удаляет временные файлы:
@@ -140,10 +139,13 @@ Stdout содержит только YAML: результат или, с `--pref
    пересматривает её важность в любую сторону.
 5. **Публикация** в GitLab или в YAML и `report.md`.
 
-Этап запускается через маршрут из `drivers`: конкретный профиль или композит `fallback`/`balance`.
-При `rate_limit` роутер переключает этап на следующий доступный профиль, пересобирает задание под
-его тип и лестницу и начинает с чистого журнала; частичный журнал сорванной попытки переносится в
-`journal-attempts/`, а её расход остаётся в статистике прогона.
+Этап запускается через маршрут из `drivers`: конкретный профиль, композит `fallback`/`balance`
+или `parallel` (только для разбирающих этапов). На `parallel`-маршруте этап идёт независимыми
+экземплярами `<этап>·<ветка>` параллельно — по одному на каждого кандидата, со своими `siblings`
+и вложенными пулами `balance`/`fallback` внутри ветки. При `rate_limit` роутер переключает попытку
+на следующий доступный профиль, пересобирает задание под его тип и лестницу и начинает с чистого
+журнала; частичный журнал сорванной попытки переносится в `journal-attempts/`, а её расход остаётся
+в статистике прогона.
 
 На шагах с несколькими этапами первым стартует один, остальные — когда модель начала ему
 отвечать.
@@ -255,7 +257,7 @@ Stdout содержит только YAML: результат или, с `--pref
 |---|---|---|
 | `version` | Версия схемы: `3`. | обязателен |
 | `driver` | Имя маршрута из `drivers` для всех этапов ревью. Этап меняет его своим `driver`. | обязателен |
-| `drivers` | Граф именованных профилей и маршрутов: листья (`claude`, `codex`, `antigravity`) и композиты (`fallback`, `balance`). Имя узла — `[a-z][a-z0-9-]*`. | обязателен |
+| `drivers` | Граф именованных профилей и маршрутов: листья (`claude`, `codex`, `antigravity`) и композиты (`fallback`, `balance`, `parallel`). Имя узла — `[a-z][a-z0-9-]*`. | обязателен |
 | `skillPaths` | Каталоги скиллов; скилл — подкаталог с `SKILL.md`. Пути считаются от каталога конфига, `~` (по `HOME` окружения) и `${VAR}` раскрываются, незаданная переменная — ошибка. Один скилл в двух каталогах — ошибка. Скилл с именем встроенного ошибкой не считается: этап получает встроенный. | `[]` |
 | `allow` | Команды, разрешённые всем этапам: префиксы из слов без метасимволов оболочки (`"rg"`, `"git log"`). Команды `review` разрешены всегда. | `[]` |
 | `prompt` | Строки задания, известные проекту. `protocol` дописывается в раздел «How This Run Works» после строк о поиске, `plan` заменяет план по умолчанию в разделе «Your Plan». Так проект сообщает этапам о навигации по коду, которую он поднял и разрешил в `allow`. | `{}` |
@@ -284,8 +286,22 @@ Stdout содержит только YAML: результат или, с `--pref
 | `candidates` | Список имён узлов из `drivers`, от одного, без повторов и циклов. | обязателен |
 | `scope` | `run` — закрепляет выбранный кандидат до исчерпания; `stage` — пересчитывает выбор на каждый этап. | `"run"` |
 
-Если часть кандидатов композитного маршрута не готова (например, не задана переменная входа CI-учётки),
-но готов хотя бы один кандидат, preflight проходит с предупреждением в stderr.
+**Параллельный маршрут** (`type`: `"parallel"`):
+
+| Ключ | Описание | По умолчанию |
+|---|---|---|
+| `type` | `parallel` — запускает разбирающий этап независимыми экземплярами `<этап>·<ветка>`, по одному на каждого кандидата. Допускается только корнем маршрута (не может быть кандидатом другого узла) и запрещён на служебных этапах (`assess`, `threads`, `dedupe`, `skeptic`), в том числе через корневой `driver`. | обязателен |
+| `candidates` | Список имён веток из `drivers` (листья, `balance` или `fallback`), от одного, без повторов. | обязателен |
+| `require` | `any` — этап засчитан, если готова и отработала хотя бы одна ветка (сорванные и неготовые ветки уходят в `notices`, код `0`, метка `llamer-rev` ставится); `all` — preflight требует готовности всех веток, а срыв любой ветки попадает в `gaps` (код `1`, без метки `llamer-rev`). | `"any"` |
+
+Внутри каждой ветки `parallel` работают пулы `balance`/`fallback` и failover при `rate_limit`:
+имя экземпляра `<этап>·<ветка>` не меняется при переключении профиля, а повторные попытки
+идут под именами `<этап>·<ветка>-2`, `<этап>·<ветка>-3` и т. д.
+
+Если часть кандидатов `fallback`, `balance` или `parallel` с `require: "any"` не готова (например,
+не задана переменная входа CI-учётки), но готов хотя бы один кандидат, preflight проходит с
+предупреждением в stderr; в прогоне неготовая ветка `parallel` драйвер не запускает и попадает в
+`notices`. Для `parallel` с `require: "all"` неготовая ветка проваливает preflight.
 
 ### Встроенные этапы
 
@@ -322,7 +338,7 @@ Stdout содержит только YAML: результат или, с `--pref
 | Ключ | Описание | По умолчанию |
 |---|---|---|
 | `task` | Задача этапа: кто он, что проверить, куда ставить находку. Первый абзац задания. Обязателен для своего этапа, у встроенного — ошибка. | — |
-| `driver` | Имя маршрута из `drivers` вместо корневого `driver`. | корневой `driver` |
+| `driver` | Имя маршрута из `drivers` вместо корневого `driver`. На служебных этапах (`assess`, `threads`, `dedupe`, `skeptic`) маршрут `parallel` запрещён. | корневой `driver` |
 | `skills` | `{ "always": [...], "onDemand": [...] }`. `always` задание велит загрузить до начала работы. `onDemand` доступны этапу, но в задании не названы: драйвер сам видит их `description` и берёт подходящие. У встроенного этапа добавляются к скиллам метода. Один скилл в обоих списках — ошибка. | `{}` |
 | `level` | `"assessed"` — уровень от оценщика, или номер ступени — до верха самой короткой лестницы листьев маршрута этапа. У `assess` и `threads` только номер: они идут до вердикта. | встроенный — свой, свой этап — `"assessed"` |
 | `allow` | Команды сверх общего `allow` только для этого этапа. | `[]` |
@@ -331,21 +347,32 @@ Stdout содержит только YAML: результат или, с `--pref
 
 ### Пример
 
+Две учётки Claude в `balance` (с резервом `minRemaining` на личной учётке), две учётки Codex в
+`balance`, `fallback` между пулами для обычных этапов и `parallel` с `require: "all"` для `logic`:
+
 ```json
 {
   "version": 3,
   "driver": "main",
-  "skillPaths": ["${AGENT_TOOLS}/plugins/review/skills", "skills"],
+  "skillPaths": ["skills"],
   "allow": ["rg", "nav def", "nav ref"],
   "prompt": {
     "protocol": "`nav` is up and its index is current: its answers need no checking.",
     "plan": "Present a plan before your first search: the questions this stage has to answer, and where each answer comes from — the diff, a file to open, `nav def` for a declaration or `nav ref` for its callers."
   },
   "drivers": {
-    "claude-1": {
+    "claude-personal": {
       "type": "claude",
-      "env": { "CLAUDE_CONFIG_DIR": "~/.claude-1" },
+      "env": { "CLAUDE_CONFIG_DIR": "~/.claude-personal" },
       "minRemaining": 20
+    },
+    "claude-ci": {
+      "type": "claude",
+      "env": { "CLAUDE_CONFIG_DIR": "${CLAUDE_CI_DIR}" }
+    },
+    "claude-pool": {
+      "type": "balance",
+      "candidates": ["claude-personal", "claude-ci"]
     },
     "codex-1": {
       "type": "codex",
@@ -358,22 +385,35 @@ Stdout содержит только YAML: результат или, с `--pref
         { "model": "gpt-6.2-sol", "effort": "xhigh" }
       ]
     },
+    "codex-2": {
+      "type": "codex",
+      "env": { "CODEX_HOME": "${CODEX_HOME_2}" }
+    },
+    "codex-pool": {
+      "type": "balance",
+      "candidates": ["codex-1", "codex-2"]
+    },
     "main": {
       "type": "fallback",
-      "candidates": ["claude-1", "codex-1"],
+      "candidates": ["claude-pool", "codex-pool"],
       "scope": "run"
+    },
+    "dual-strict": {
+      "type": "parallel",
+      "candidates": ["claude-pool", "codex-pool"],
+      "require": "all"
     }
   },
   "stages": {
     "logic": {
-      "driver": "main",
+      "driver": "dual-strict",
       "skills": { "always": ["project-knowledge"], "onDemand": ["developing-backend", "developing-frontend"] }
     },
-    "quality": { "driver": "codex-1", "level": 4 },
+    "quality": { "driver": "codex-pool", "level": 4 },
     "tests": { "skills": { "always": ["reviewing-tests"] }, "paths": ["**/tests/**", "!tests/e2e/**"] },
     "docs": {
       "task": "You review the documentation this merge request changed: does it still match the code.",
-      "driver": "codex-1",
+      "driver": "codex-pool",
       "paths": ["docs/**"],
       "level": 1
     }
@@ -461,8 +501,8 @@ base: <sha>
 assessment: { nature: behavioral, risk: medium, level: 2, reason: … }
 findings:
   - id: 1
-    stage: logic
-    driver: claude
+    stage: logic·claude-pool
+    driver: claude-1
     file: src/Order.php
     line: 4
     lineEnd: 4
@@ -475,21 +515,21 @@ findings:
     suggestion: null
     related: [{ file: src/Order.php, line: 4, lineEnd: 4 }]
     trace: null
-summaries: [{ stage: logic, text: … }]
+summaries: [{ stage: logic·claude-pool, text: … }]
 resolvedThreads: [{ id: <id треда>, place: src/Order.php:4, reason: … }]
 gaps: []
 notices: []
 cost: { usd: 0.42, usdKnown: true, turns: 31, tokens: 512000, contextTokens: 90000, durationMs: 240000 }
 limits:
-  claude:
+  claude-1:
     status: allowed
     reason: null
     windows:
       five_hour: { usedPercent: 45, resetsAt: 1794480600 }
       seven_day: { usedPercent: 58, resetsAt: 1794787200 }
-  codex: { status: rejected, reason: workspace_member_credits_depleted, windows: {} }
+  codex-1: { status: rejected, reason: workspace_member_credits_depleted, windows: {} }
 stages:
-  - name: logic
+  - name: logic·claude-pool
     driver: claude-1
     model: claude-sonnet-5-5
     effort: high
@@ -512,8 +552,8 @@ artifacts: /путь/.llamer/…
 | `findings` | Находки, которые дошли бы до MR: без повторов и без опровергнутых скептиком. |
 | `summaries` | Выводы этапов ревью. |
 | `resolvedThreads` | Закрытые треды, только с `--mr`: `id`, `place` (`файл:строка` или `null`), `reason`. |
-| `gaps` | Недостача: сорванные и остановленные этапы, находки без вердикта скептика. Непустой список даёт код 1. |
-| `notices` | Сорванные экземпляры этапов, которые отработали на другом драйвере. Прогон не проваливают. |
+| `gaps` | Недостача: сорванные этапы (включая сорванную ветку `parallel` с `require: "all"` и срыв всех веток при `require: "any"`), остановленные этапы, находки без вердикта скептика. Непустой список даёт код `1` и снимает метку `llamer-rev`. |
+| `notices` | Сорванные и неготовые ветки `parallel` с `require: "any"`, когда другая ветка того же этапа отработала. Прогон не проваливают (код `0`, метка `llamer-rev` ставится). |
 | `cost` | Цена и токены прогона. `usdKnown: false` — часть этапов цену не сообщила, `usd` — сумма известных. |
 | `limits` | Лимиты подписки по именам профилей, см. [Лимиты подписки](#лимиты-подписки). |
 | `stages` | Попытки этапов прогона: профиль, модель, усилие, успех, причина срыва (если не выполнен), цена и команда `resume`. |
@@ -526,8 +566,8 @@ artifacts: /путь/.llamer/…
 | Поле | Описание |
 |---|---|
 | `id` | Номер находки в журнале прогона. |
-| `stage` | Экземпляр этапа, который её записал: `logic` или, у этапа на нескольких драйверах, `logic·codex`. |
-| `driver` | Драйвер этого экземпляра. |
+| `stage` | Ключ этапа (`logic`) или имя экземпляра на `parallel`-маршруте (`logic·claude-pool`). |
+| `driver` | Имя листового профиля из `drivers`, который записал находку (`claude-1`). |
 | `file`, `line`, `lineEnd` | Файл от корня репозитория и строки фрагмента включительно. |
 | `deleted` | `true` — удалённые строки, номера из версии до изменений; иначе строки из головы. |
 | `severity` | `minor`, `major` или `critical` с учётом пересмотра скептиком. |
@@ -573,6 +613,12 @@ ln -sf ~/.claude/.credentials.json …/sessions/logic-claude/.credentials.json &
 
 Сорванный прогон отдаёт `ok: false`, `failure: { reason, detail, text }`, пустые `findings` и
 `limits`. Найденное до срыва остаётся в журнале прогона в артефактах.
+
+Если прогон дошёл до результата (`ok: true`), но часть этапов сорвалась:
+- у `parallel` с `require: "any"` при успехе хотя бы одной ветки сорванная или неготовая ветка
+  попадает в `notices`, код выхода `0`, метка `llamer-rev` ставится;
+- у `parallel` с `require: "all"`, при срыве всех веток `require: "any"` или при срыве этапа на
+  одиночном маршруте срыв попадает в `gaps`, код выхода `1`, метка `llamer-rev` не ставится.
 
 | `reason` | Что случилось |
 |---|---|

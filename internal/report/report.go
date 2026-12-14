@@ -131,8 +131,8 @@ type Shortfall struct {
 	Failed                int
 }
 
-// collectShortfall — сорванный экземпляр этапа, чей этап отработал на другом
-// драйвере, — не недостача: разбор этапа есть. О нём сообщается, прогон не проваливается.
+// collectShortfall — сорванный экземпляр этапа, чей этап отработал в другой
+// ветке, — не недостача: разбор этапа есть. О нём сообщается, прогон не проваливается.
 func collectShortfall(state *domain.State, unpublished []*domain.Finding, done map[string]bool) Shortfall {
 	s := Shortfall{Gaps: []string{}, Author: []string{}, Notices: []string{}}
 	for _, stop := range state.Stopped {
@@ -145,7 +145,7 @@ func collectShortfall(state *domain.State, unpublished []*domain.Finding, done m
 	for _, f := range state.Failures {
 		line := "этап «" + f.Stage + "» сорвался: " + f.Reason
 		if done[f.Key] {
-			notice := line + " — этап «" + f.Key + "» отработал на другом драйвере"
+			notice := line + " — этап «" + f.Key + "» отработал в другой ветке"
 			s.Notices = append(s.Notices, notice)
 			s.Author = append(s.Author, notice)
 		} else {
@@ -223,7 +223,7 @@ type Review struct {
 	Journal   *domain.State
 	Materials *materials.Materials
 	Stages    []*cost.Stage
-	Done      map[string]bool // ключи этапов, отработавших хотя бы одним экземпляром
+	Done      map[string]bool // ключи этапов, считающихся выполненными
 	MarkSha   string
 	ElapsedMs int64
 	Scale     int // верх шкалы оценщика
