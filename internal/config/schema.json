@@ -32,6 +32,9 @@
         },
         "codex": {
           "$ref": "#/$defs/driver"
+        },
+        "antigravity": {
+          "$ref": "#/$defs/driver"
         }
       }
     },
@@ -89,7 +92,8 @@
     "driverName": {
       "enum": [
         "claude",
-        "codex"
+        "codex",
+        "antigravity"
       ]
     },
     "drivers": {

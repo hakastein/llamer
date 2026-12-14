@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/hakastein/llamer/internal/cli"
+	_ "github.com/hakastein/smith/drivers/antigravity"
 	_ "github.com/hakastein/smith/drivers/claude"
 	_ "github.com/hakastein/smith/drivers/codex"
 )

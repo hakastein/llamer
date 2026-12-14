@@ -140,6 +140,12 @@ var styles = map[string]style{
 		skillRef:  func(name string) string { return "$" + name },
 		quote:     `'"'"'`,
 	},
+	// agy перечисляет скиллы этапа по имени, а текст скилла агент получает, только прочитав его SKILL.md.
+	"antigravity": {
+		skillsHow: "Read each of these skills' SKILL.md before you start.",
+		skillRef:  func(name string) string { return name },
+		quote:     `'\''`,
+	},
 }
 
 func (s *Stage) skillsBlock(d style) (string, error) {

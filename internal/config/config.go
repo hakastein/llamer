@@ -17,6 +17,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	jsonpatch "github.com/evanphx/json-patch/v5"
+	"github.com/hakastein/llamer/internal/prices"
 	"github.com/hakastein/smith/drivers"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
@@ -89,6 +90,13 @@ var defaultLevels = map[string][]Level{
 		{Model: "gpt-6.2-sol", Effort: "xhigh"},
 		{Model: "gpt-6.2-sol", Effort: "max"},
 		{Model: "gpt-6.2-sol", Effort: "ultra"},
+	},
+	"antigravity": {
+		{Model: "gemini-4-neon", Effort: "medium"},
+		{Model: "gemini-4-neon", Effort: "high"},
+		{Model: "gemini-4-neon", Effort: "xhigh"},
+		{Model: "gemini-4-carbon", Effort: "medium"},
+		{Model: "gemini-4-carbon", Effort: "high"},
 	},
 }
 
@@ -265,6 +273,7 @@ func (r reader) expandPath(raw string, env map[string]string, base, path string)
 
 func (r reader) driver(name string, raw *rawDriver, env map[string]string) Driver {
 	d := drivers.Get(name).Defaults
+	d.Prices = prices.Catalog()
 	if raw == nil {
 		return d
 	}
