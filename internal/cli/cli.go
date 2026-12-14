@@ -16,6 +16,7 @@ import (
 	"github.com/hakastein/llamer/internal/logx"
 	"github.com/hakastein/llamer/internal/review"
 	"github.com/hakastein/llamer/internal/runenv"
+	"github.com/hakastein/smith/drivers"
 	"github.com/spf13/cobra"
 )
 
@@ -128,7 +129,11 @@ func Execute(argv []string, stdout io.Writer) int {
 			if err := check(o, cmd.Flags().Changed); err != nil {
 				return err
 			}
-			code = runMain(func(ctx context.Context) (bool, error) { return review.Main(ctx, o, stdout) })
+			factories := make(map[string]drivers.Factory)
+			for _, name := range drivers.Names() {
+				factories[name] = drivers.Get(name)
+			}
+			code = runMain(func(ctx context.Context) (bool, error) { return review.Main(ctx, o, factories, stdout) })
 			return nil
 		}}
 	root.CompletionOptions.DisableDefaultCmd = true

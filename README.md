@@ -546,10 +546,11 @@ make go      # gofmt, go vet, тесты
 make build   # bin/llamer, статический, без CGO
 ```
 
-Тесты собирают `llamer` и прогоняют весь конвейер на заглушке `claude` и `codex`
-(`testdata/stub`) и подделке GitLab на `httptest`. Заглушка принимает те же аргументы и stdin,
-что настоящие драйверы, и пишет журнал теми же командами `review`, но находки в ней заданы
-заранее.
+Модульные тесты пакетов (`internal/config`, `internal/materials`, `internal/report`,
+`internal/stages`, `internal/review`) проверяют конфиг, отбор изменений, отчёт и публикацию
+в GitLab (через `httptest`), конвейер этапов и подготовку прогона на дублёрах драйверов.
+Корневые тесты (`bin_test.go`, `harness_test.go`) проверяют контракт бинарника `llamer`:
+аргументы, `--preflight`, коды выхода, обработку `SIGTERM` и подкоманду харнесса.
 
 ## Лицензия
 

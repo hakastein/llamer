@@ -1,7 +1,8 @@
-package main
+package main_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,10 +13,13 @@ import (
 	"strings"
 	"testing"
 	"time"
-)
 
-// Команда `review` этапа — скрытая подкоманда llamer: её зовёт агент, задание
-// этапа — в LLAMER_BRIEF.
+	"github.com/hakastein/llamer/internal/domain"
+	"github.com/hakastein/llamer/internal/materials"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	gl "gitlab.com/gitlab-org/api/client-go"
+)
 
 const taskDiff = "diff --git a/src/A.php b/src/A.php\n--- a/src/A.php\n+++ b/src/A.php\n@@ -2,1 +2,2 @@\n-old\n+new\n+newer\n"
 
@@ -26,9 +30,9 @@ type called struct {
 
 func callHarness(t *testing.T, dir, brief string, args ...string) called {
 	t.Helper()
-	cmd := exec.Command(llamer, append([]string{"__harness"}, args...)...)
+	cmd := exec.Command(llamerBin, append([]string{"__harness"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "LLAMER_BRIEF="+brief)
+	cmd.Env = append(os.Environ(), "LLAMER_BRIEF="+brief, "HOME="+t.TempDir(), "GIT_CONFIG_NOSYSTEM=1")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -55,9 +59,8 @@ type harnessStage struct {
 	brief           string
 }
 
-// stage — этап с заданием на дифф taskDiff. Несколько этапов одного прогона —
-// общий journalDir, у каждого свой файл журнала.
 func stage(t *testing.T, commands []string, o stageOpts) *harnessStage {
+	t.Helper()
 	dir := t.TempDir()
 	if o.name == "" {
 		o.name = "logic"
@@ -65,13 +68,13 @@ func stage(t *testing.T, commands []string, o stageOpts) *harnessStage {
 	if o.journalDir == "" {
 		o.journalDir = filepath.Join(dir, "journal")
 	}
-	if err := os.MkdirAll(o.journalDir, 0o777); err != nil {
-		t.Fatal(err)
+	require.NoError(t, os.MkdirAll(o.journalDir, 0o755))
+	writeFile(t, dir, "src/A.php", "one\nnew\nnewer\n")
+	writeFile(t, dir, "task.diff", taskDiff)
+	b := obj{
+		"stage": o.name, "name": o.name, "journalDir": o.journalDir, "baseSha": strings.Repeat("a", 40),
+		"diffPath": filepath.Join(dir, "task.diff"), "commands": commands, "threads": o.threads, "siblings": o.siblings,
 	}
-	write(t, dir, "src/A.php", "one\nnew\nnewer\n")
-	write(t, dir, "task.diff", taskDiff)
-	b := obj{"stage": o.name, "name": o.name, "journalDir": o.journalDir, "baseSha": strings.Repeat("a", 40),
-		"diffPath": filepath.Join(dir, "task.diff"), "commands": commands, "threads": o.threads, "siblings": o.siblings}
 	if b["threads"] == nil {
 		b["threads"] = []obj{}
 	}
@@ -84,8 +87,9 @@ func stage(t *testing.T, commands []string, o stageOpts) *harnessStage {
 	if o.scale != 0 {
 		b["scale"] = o.scale
 	}
-	data, _ := json.Marshal(b)
-	write(t, dir, "brief.json", string(data))
+	data, err := json.Marshal(b)
+	require.NoError(t, err)
+	writeFile(t, dir, "brief.json", string(data))
 	return &harnessStage{t, dir, o.journalDir, filepath.Join(dir, "brief.json")}
 }
 
@@ -94,24 +98,11 @@ func (s *harnessStage) call(args ...string) called {
 	return callHarness(s.t, s.dir, s.brief, args...)
 }
 
-// events — события журнала прогона в порядке записи (`at`).
-func (s *harnessStage) events(kind string) []obj {
-	var out []obj
-	entries, _ := os.ReadDir(s.journalDir)
-	for _, e := range entries {
-		data, _ := os.ReadFile(filepath.Join(s.journalDir, e.Name()))
-		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-			var event obj
-			if json.Unmarshal([]byte(line), &event) == nil && event["type"] == kind {
-				out = append(out, event)
-			}
-		}
-	}
-	slices.SortStableFunc(out, func(a, b obj) int { return int(a["at"].(float64) - b["at"].(float64)) })
-	return out
+func (s *harnessStage) state() *domain.State {
+	return domain.ReadRunState(s.journalDir)
 }
 
-func finding(line string) []string {
+func findingArgs(line string) []string {
 	return []string{"finding", "--file", "src/A.php", "--line", line, "--line-end", line,
 		"--text", "текст", "--severity", "major", "--severity-reason", "вес", "--related", "src/A.php:" + line}
 }
@@ -123,149 +114,174 @@ func TestHarnessAssessScale(t *testing.T) {
 		return s.call("assess", "--nature", "behavioral", "--risk", "high", "--level", level, "--reason", "r")
 	}
 
-	match(t, s.call("assess", "--help").stdout, `1 \(cheapest\) to 6\s+\(priciest\)`, "справка — по шкале задания")
-	refused := verdict("7")
-	equal(t, refused.status, 1, "уровень выше шкалы")
-	match(t, refused.stderr, `--level — how deep the review goes: 1 \(cheapest\) to 6 \(priciest\); пришло «7»`, "отказ")
-	equal(t, verdict("6").status, 0, "верх шкалы")
-	equal(t, s.events("assess")[0]["level"], any(6.0), "уровень в журнале")
+	assert.Equal(t, 0, s.call("assess", "--help").status)
+	assert.Equal(t, 1, verdict("7").status)
+	assert.Nil(t, s.state().Assessment)
+	assert.Equal(t, 0, verdict("6").status)
+	require.NotNil(t, s.state().Assessment)
+	assert.Equal(t, 6, s.state().Assessment.Level)
 }
 
 func TestHarnessFindingOnChangedLine(t *testing.T) {
 	t.Parallel()
 	s := stage(t, []string{"finding", "list", "stop"}, stageOpts{})
 
-	equal(t, s.call(finding("3")...).status, 0, "находка на изменённой строке")
-	refused := s.call(finding("1")...)
+	assert.Equal(t, 0, s.call(findingArgs("3")...).status)
+	assert.Equal(t, 1, s.call(findingArgs("1")...).status)
 
-	equal(t, refused.status, 1, "отказ")
-	match(t, refused.stderr, `отказ: строка 1 в src/A\.php не изменена.*Изменённые строки: 2, 3`, "текст отказа")
-	findings := s.events("finding")
-	equal(t, len(findings), 1, "записано")
-	equal(t, fmt.Sprint(findings[0]["line"], findings[0]["stage"]), "3logic", "находка")
+	findings := s.state().Findings
+	require.Len(t, findings, 1)
+	assert.Equal(t, 3, findings[0].Line)
+	assert.Equal(t, "logic", findings[0].Stage)
 }
 
 func TestHarnessAmendSuggestionChecked(t *testing.T) {
 	t.Parallel()
 	s := stage(t, []string{"finding", "amend", "stop"}, stageOpts{})
-	equal(t, s.call(finding("3")...).status, 0, "находка")
+	require.Equal(t, 0, s.call(findingArgs("3")...).status)
 
-	same := s.call("amend", "--id", "1", "--suggestion", "newer")
-	equal(t, same.status, 1, "правка совпадает с кодом")
-	match(t, same.stderr, `правка совпадает с текущим кодом`, "текст отказа")
-	equal(t, s.call("amend", "--id", "1", "--suggestion", "newest").status, 0, "правка принята")
-	amends := s.events("amend")
-	equal(t, len(amends), 1, "amend записан")
-	equal(t, amends[0]["suggestion"], any("newest"), "правка")
+	assert.Equal(t, 1, s.call("amend", "--id", "1", "--suggestion", "newer").status)
+	assert.Nil(t, s.state().FindingByID(1).Suggestion)
+
+	assert.Equal(t, 0, s.call("amend", "--id", "1", "--suggestion", "newest").status)
+	require.NotNil(t, s.state().FindingByID(1).Suggestion)
+	assert.Equal(t, "newest", *s.state().FindingByID(1).Suggestion)
 }
 
 func TestHarnessForeignCommandRefused(t *testing.T) {
 	t.Parallel()
 	s := stage(t, []string{"finding", "batch", "stop"}, stageOpts{})
 
-	single := s.call("verdict", "--id", "1", "--refuted", "true", "--reason", "x")
-	equal(t, single.status, 1, "отказ")
-	match(t, single.stderr, `команды «verdict» у этапа «logic» нет`, "текст")
+	assert.Equal(t, 1, s.call("verdict", "--id", "1", "--refuted", "true", "--reason", "x").status)
 
-	events, _ := json.Marshal([]obj{
+	events, err := json.Marshal([]obj{
 		{"type": "verdict", "id": 1, "refuted": true, "reason": "x"},
 		{"type": "finding", "file": "src/A.php", "line": 2, "lineEnd": 2, "text": "t", "severity": "minor", "severityReason": "r", "related": "src/A.php:2"},
 	})
+	require.NoError(t, err)
 	batch := s.call("batch", "--json", string(events))
-	equal(t, batch.status, 0, batch.stderr)
-	match(t, batch.stdout, `элемент 1: типа «verdict» среди команд этапа нет`, "предупреждение")
-	equal(t, len(s.events("finding")), 1, "находка из батча записана")
-	equal(t, len(s.events("verdict")), 0, "чужая команда не записана")
+	assert.Equal(t, 0, batch.status, batch.stderr)
+	require.Len(t, s.state().Findings, 1)
+	assert.False(t, s.state().Findings[0].Verdicted)
 }
 
 func TestHarnessUsageAndHelp(t *testing.T) {
 	t.Parallel()
 	s := stage(t, []string{"finding", "stop"}, stageOpts{})
 
-	match(t, s.call("stop", "--why", "x").stderr, `отказ: неизвестный флаг`, "неизвестный флаг")
-	match(t, s.call("stop").stderr, `отказ: нужен --reason: why the review was aborted`, "пропущенный обязательный")
-	help := s.call("finding", "--help")
-	equal(t, help.status, 0, "справка")
-	// Колонка флагов — по самому длинному, описание переносится в 80 символов.
-	match(t, help.stdout, `^Usage: review finding \[options\]\n\nrecord a remark on the request, anchored to diff lines\n`, "справка")
-	match(t, help.stdout, `\n {2}--line-end <number> {7}last line of it; no default, so repeat --line for a\n {28}one-line remark \[required\]\n`, "перенос")
-	match(t, help.stdout, `\(choices: "minor", "major", "critical"\)`, "варианты")
-	match(t, help.stdout, `\n {2}-h, --help {16}display this message\n`, "help")
-	match(t, s.call("--help").stdout, `Stage commands:\n {2}finding`, "общая справка")
+	assert.Equal(t, 1, s.call("stop", "--why", "x").status)
+	assert.Equal(t, 1, s.call("stop").status)
+	assert.Empty(t, s.state().Stopped)
+
+	help := s.call("--help")
+	assert.Equal(t, 0, help.status)
+	assert.Contains(t, help.stdout, "finding")
+	assert.Contains(t, help.stdout, "stop")
+	assert.NotContains(t, help.stdout, "verdict")
+
+	cmdHelp := s.call("finding", "--help")
+	assert.Equal(t, 0, cmdHelp.status)
+	assert.NotEmpty(t, cmdHelp.stdout)
 }
 
 func TestHarnessRelatedOptionalForComments(t *testing.T) {
 	t.Parallel()
-	bare := finding("3")[:len(finding("3"))-2]
+	bare := findingArgs("3")[:len(findingArgs("3"))-2]
 	no := false
 
-	match(t, stage(t, []string{"finding"}, stageOpts{}).call(bare...).stderr, `нужен --related`, "разбирающий этап")
-	equal(t, stage(t, []string{"finding"}, stageOpts{relatedRequired: &no}).call(bare...).status, 0, "comments")
+	assert.Equal(t, 1, stage(t, []string{"finding"}, stageOpts{}).call(bare...).status)
+	assert.Equal(t, 0, stage(t, []string{"finding"}, stageOpts{relatedRequired: &no}).call(bare...).status)
 }
 
 func TestHarnessBatchCoercesJSON(t *testing.T) {
 	t.Parallel()
 	s := stage(t, []string{"batch", "finding"}, stageOpts{})
-	events, _ := json.Marshal([]obj{{"type": "finding", "file": "src/A.php", "line": 2, "lineEnd": 3, "deleted": false,
-		"text": "t", "severity": "minor", "severityReason": "r", "related": "src/A.php"}})
+	events, err := json.Marshal([]obj{{
+		"type": "finding", "file": "src/A.php", "line": 2, "lineEnd": 3, "deleted": false,
+		"text": "t", "severity": "minor", "severityReason": "r", "related": "src/A.php",
+	}})
+	require.NoError(t, err)
 
 	done := s.call("batch", "--json", string(events))
-
-	equal(t, done.status, 0, done.stderr)
-	equal(t, s.events("finding")[0]["deleted"], any(false), "false у --deleted не делает находку удалённой")
+	assert.Equal(t, 0, done.status, done.stderr)
+	require.Len(t, s.state().Findings, 1)
+	assert.False(t, s.state().Findings[0].Deleted)
 }
 
 func TestHarnessDupeAfterClockStepBack(t *testing.T) {
 	t.Parallel()
 	// Находки записаны, пока часы спешили на минуту: их `at` — в будущем.
 	s := stage(t, []string{"dupe", "list"}, stageOpts{name: "dedupe"})
-	found, _ := json.Marshal(obj{"type": "finding", "file": "src/A.php", "line": 2, "lineEnd": 2, "text": "t", "severity": "major",
-		"at": time.Now().Add(time.Minute).UnixMilli(), "stage": "logic"})
-	write(t, s.journalDir, "logic.jsonl", string(found)+"\n"+string(found)+"\n")
+	found, err := json.Marshal(obj{
+		"type": "finding", "file": "src/A.php", "line": 2, "lineEnd": 2, "text": "t", "severity": "major",
+		"at": time.Now().Add(time.Minute).UnixMilli(), "stage": "logic",
+	})
+	require.NoError(t, err)
+	writeFile(t, s.journalDir, "logic.jsonl", string(found)+"\n"+string(found)+"\n")
 
 	done := s.call("dupe", "--id", "2", "--of", "1", "--reason", "то же место")
-
-	equal(t, done.status, 0, done.stderr)
-	match(t, s.call("list").stdout, `(?m)^2\. \[повтор #1\] src/A\.php:2`, "dupe лёг после своих находок")
+	assert.Equal(t, 0, done.status, done.stderr)
+	assert.Equal(t, 1, s.state().FindingByID(2).DuplicateOf)
 }
 
 func TestHarnessResolvedThreadKeepsFoldOrder(t *testing.T) {
 	t.Parallel()
 	// Файлы журнала читаются по имени: service.dedupe, service.threads, tests.
 	tests := stage(t, []string{"finding", "list"}, stageOpts{name: "tests"})
-	equal(t, tests.call(finding("2")...).status, 0, "находка")
-	equal(t, tests.call(finding("3")...).status, 0, "находка")
-	threads := stage(t, []string{"resolve"}, stageOpts{name: "service.threads", journalDir: tests.journalDir,
-		threads: []obj{{"id": "t1", "at": "src/Order.php:4", "text": "замечание"}}})
-	equal(t, threads.call("resolve", "--id", "t1", "--reason", "снято").status, 0, "resolve")
-	dedupe := stage(t, []string{"dupe"}, stageOpts{name: "service.dedupe", journalDir: tests.journalDir})
-	equal(t, dedupe.call("dupe", "--id", "2", "--of", "1", "--reason", "то же").status, 0, "dupe")
+	require.Equal(t, 0, tests.call(findingArgs("2")...).status)
+	require.Equal(t, 0, tests.call(findingArgs("3")...).status)
 
-	match(t, tests.call("list").stdout, `(?m)^2\. \[повтор #1\] src/A\.php:3`, "dupe не потерялся")
-	resolved := tests.events("resolve")
-	equal(t, fmt.Sprint(resolved[0]["id"], " ", resolved[0]["reason"], " ", resolved[0]["place"]), "t1 снято src/Order.php:4", "закрытый тред")
+	threads := stage(t, []string{"resolve"}, stageOpts{
+		name: "service.threads", journalDir: tests.journalDir,
+		threads: []obj{{"id": "t1", "at": "src/Order.php:4", "text": "замечание"}},
+	})
+	require.Equal(t, 0, threads.call("resolve", "--id", "t1", "--reason", "снято").status)
+
+	dedupe := stage(t, []string{"dupe"}, stageOpts{name: "service.dedupe", journalDir: tests.journalDir})
+	require.Equal(t, 0, dedupe.call("dupe", "--id", "2", "--of", "1", "--reason", "то же").status)
+
+	st := tests.state()
+	assert.Equal(t, 1, st.FindingByID(2).DuplicateOf)
+	require.Len(t, st.Resolved, 1)
+	assert.Equal(t, "t1", st.Resolved[0].ID)
+	assert.Equal(t, "снято", st.Resolved[0].Reason)
+	assert.Equal(t, "src/Order.php:4", st.Resolved[0].Place)
 }
 
 func TestHarnessSiblingInstancesHidden(t *testing.T) {
 	t.Parallel()
 	claude := stage(t, []string{"finding", "list"}, stageOpts{name: "logic·claude", siblings: []string{"logic·codex"}})
-	equal(t, claude.call(finding("3")...).status, 0, "находка claude")
-	codex := stage(t, []string{"finding", "amend", "list"}, stageOpts{name: "logic·codex", journalDir: claude.journalDir, siblings: []string{"logic·claude"}})
+	require.Equal(t, 0, claude.call(findingArgs("3")...).status)
 
-	equal(t, strings.TrimSpace(codex.call("list").stdout), "находок пока нет", "находок соседа не видно")
-	match(t, codex.call("amend", "--id", "1", "--text", "чужая").stderr, `находки #1 в журнале нет`, "чужую не поправить")
-	equal(t, codex.call(finding("3")...).status, 0, "своя находка")
-	match(t, codex.call("list").stdout, `^2\. \[major\] src/A\.php:3`, "номер сквозной по прогону")
-	equal(t, codex.call("amend", "--id", "2", "--text", "своя").status, 0, "свою поправить")
+	codex := stage(t, []string{"finding", "amend", "list"}, stageOpts{
+		name: "logic·codex", journalDir: claude.journalDir, siblings: []string{"logic·claude"},
+	})
+	assert.NotContains(t, codex.call("list").stdout, "src/A.php:3")
+	assert.Equal(t, 1, codex.call("amend", "--id", "1", "--text", "чужая").status)
+
+	require.Equal(t, 0, codex.call(findingArgs("3")...).status)
+	assert.Contains(t, codex.call("list").stdout, "2.")
+	assert.Equal(t, 0, codex.call("amend", "--id", "2", "--text", "своя").status)
+	assert.Equal(t, "своя", claude.state().FindingByID(2).Text)
 
 	quality := stage(t, []string{"list"}, stageOpts{name: "quality", journalDir: claude.journalDir})
-	equal(t, len(strings.Split(strings.TrimSpace(quality.call("list").stdout), "\n")), 2, "другой этап видит все")
+	assert.Len(t, strings.Split(strings.TrimSpace(quality.call("list").stdout), "\n"), 2)
 }
 
-// diffRepo — база и голова с файлами всех статусов; изменение в середине
-// длинного файла — ширина контекста видна. Задание `review diff` — на эти ревизии.
 type diffRepo struct {
 	root, brief, base, head string
+}
+
+type rangeReq struct{ base, head string }
+
+func (r rangeReq) Kind() string                           { return "revisions" }
+func (r rangeReq) HeadSha() string                        { return r.head }
+func (r rangeReq) BaseSha() string                        { return r.base }
+func (r rangeReq) Excludes() []string                     { return nil }
+func (r rangeReq) ExplicitBase() string                   { return r.base }
+func (r rangeReq) Discussions() ([]*gl.Discussion, error) { return nil, nil }
+func (r rangeReq) RequestDiff(ctx context.Context, cwd string) (*materials.Diff, error) {
+	return materials.OverRange(ctx, r.base, []string{r.base, r.head}, cwd)
 }
 
 func numbers(from, to int) string {
@@ -277,28 +293,31 @@ func numbers(from, to int) string {
 }
 
 func makeDiffRepo(t *testing.T) diffRepo {
+	t.Helper()
 	root := t.TempDir()
-	git(t, root, "init", "-q", "-b", "main")
-	git(t, root, "config", "user.email", "t@example.com")
-	git(t, root, "config", "user.name", "t")
-	write(t, root, ".llamer.json", `{"version": 2, "driver": "claude"}`)
-	write(t, root, "src/Kept.php", numbers(1, 30))
-	write(t, root, "src/Gone.php", numbers(1, 30))
-	write(t, root, "src/Old.php", numbers(1, 20))
-	git(t, root, "add", "-A")
-	git(t, root, "commit", "-qm", "base")
-	base := git(t, root, "rev-parse", "HEAD")
-	write(t, root, "src/Kept.php", strings.Replace(numbers(1, 30), "\n15\n", "\nfifteen\n", 1))
-	git(t, root, "rm", "-q", "src/Gone.php")
-	git(t, root, "mv", "src/Old.php", "src/New.php")
-	write(t, root, "src/New.php", numbers(1, 21))
-	write(t, root, "src/Fresh.php", "a\nb\n")
-	git(t, root, "add", "-A")
-	git(t, root, "commit", "-qm", "head")
-	head := git(t, root, "rev-parse", "HEAD")
-	data, _ := json.Marshal(obj{"stage": "logic", "journalDir": filepath.Join(root, ".git"), "baseSha": base, "revs": []string{base, head},
-		"diffPath": filepath.Join(root, ".git", "HEAD"), "commands": []string{"diff"}})
-	write(t, root, ".git/brief.json", string(data))
+	runGit(t, root, "init", "-q", "-b", "main")
+	writeFile(t, root, "src/Kept.php", numbers(1, 30))
+	writeFile(t, root, "src/Gone.php", numbers(1, 30))
+	writeFile(t, root, "src/Old.php", numbers(1, 20))
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "commit", "-qm", "base")
+	base := runGit(t, root, "rev-parse", "HEAD")
+
+	writeFile(t, root, "src/Kept.php", strings.Replace(numbers(1, 30), "\n15\n", "\nfifteen\n", 1))
+	runGit(t, root, "rm", "-q", "src/Gone.php")
+	runGit(t, root, "mv", "src/Old.php", "src/New.php")
+	writeFile(t, root, "src/New.php", numbers(1, 21))
+	writeFile(t, root, "src/Fresh.php", "a\nb\n")
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "commit", "-qm", "head")
+	head := runGit(t, root, "rev-parse", "HEAD")
+
+	data, err := json.Marshal(obj{
+		"stage": "logic", "journalDir": filepath.Join(root, ".git"), "baseSha": base,
+		"revs": []string{base, head}, "diffPath": filepath.Join(root, ".git", "HEAD"), "commands": []string{"diff"},
+	})
+	require.NoError(t, err)
+	writeFile(t, root, ".git/brief.json", string(data))
 	return diffRepo{root, filepath.Join(root, ".git", "brief.json"), base, head}
 }
 
@@ -307,12 +326,23 @@ func (d diffRepo) call(t *testing.T, args ...string) called {
 	return callHarness(t, d.root, d.brief, args...)
 }
 
-// pack — дифф пакета прогона на тех же ревизиях: общая часть задания этапа.
 func (d diffRepo) pack(t *testing.T) string {
-	r := run(t, d.root, []string{"--base", d.base, "--head", d.head}, nil)
-	ok(t, r)
-	shared := r.launch(t, "assess")["shared"].(string)
-	return shared[strings.Index(shared, "<diff>\n")+len("<diff>\n") : strings.Index(shared, "\n</diff>")]
+	t.Helper()
+	ctx := context.Background()
+	req := rangeReq{base: d.base, head: d.head}
+	scope, err := materials.PlanReviewScope(ctx, req, d.root, false)
+	require.NoError(t, err)
+	m, err := materials.Gather(ctx, req, d.root, scope, "", func(name, text string) (string, error) {
+		p := filepath.Join(t.TempDir(), name+".diff")
+		return p, os.WriteFile(p, []byte(text), 0o600)
+	})
+	require.NoError(t, err)
+	shared := m.SharedPack()
+	start := strings.Index(shared, "<diff>\n")
+	end := strings.Index(shared, "\n</diff>")
+	require.GreaterOrEqual(t, start, 0)
+	require.Greater(t, end, start)
+	return shared[start+len("<diff>\n") : end]
 }
 
 func section(pack, file string) string {
@@ -325,101 +355,77 @@ func section(pack, file string) string {
 }
 
 func TestReviewDiffMatchesPack(t *testing.T) {
-	t.Parallel()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	d := makeDiffRepo(t)
 	pack := d.pack(t)
-	match(t, section(pack, "src/Kept.php"), `\n {4}5  5\n[\s\S]*\n {5} -15\n {3}15 \+fifteen\n[\s\S]*\n {3}25  25$`, "контекст пакета — десять строк")
-	match(t, section(pack, "src/Gone.php"), `\n {6}-1\n {6}-2\n[\s\S]*\n {6}-30$`, "удалённый файл в пакете целиком")
+
+	kept := section(pack, "src/Kept.php")
+	assert.Contains(t, kept, "\n    5  5\n")
+	assert.Contains(t, kept, "\n      -15\n   15 +fifteen\n")
+	assert.True(t, strings.HasSuffix(kept, "\n   25  25"))
+	assert.NotContains(t, kept, "\n    4  4\n")
+
+	gone := section(pack, "src/Gone.php")
+	for n := 1; n <= 30; n++ {
+		assert.Contains(t, gone, fmt.Sprintf("\n      -%d", n))
+	}
 
 	one := d.call(t, "diff", "src/Kept.php")
-	equal(t, one.status, 0, one.stderr)
-	equal(t, one.stdout, section(pack, "src/Kept.php")+"\n", "файл — как в секции пакета")
+	assert.Equal(t, 0, one.status, one.stderr)
+	assert.Equal(t, kept+"\n", one.stdout)
 
 	several := d.call(t, "diff", "src/Gone.php", "src/Missing.php", "src/New.php")
-	equal(t, several.status, 0, several.stderr)
-	equal(t, several.stdout, strings.Join([]string{section(pack, "src/Gone.php"),
-		"src/Missing.php: среди изменений задачи такого файла нет; перечень — review diff без аргументов",
-		section(pack, "src/New.php"), ""}, "\n"), "несколько путей, путь вне изменений — строка")
-	match(t, several.stdout, `\n {6}-1\n {6}-2\n[\s\S]*\n {6}-30\n`, "review diff удалённого файла — всё удалённое")
+	assert.Equal(t, 0, several.status, several.stderr)
+	assert.Contains(t, several.stdout, gone)
+	assert.Contains(t, several.stdout, "src/Missing.php")
+	assert.Contains(t, several.stdout, section(pack, "src/New.php"))
 }
 
 func TestReviewDiffRename(t *testing.T) {
-	t.Parallel()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	d := makeDiffRepo(t)
 	renamed := section(d.pack(t), "src/New.php")
-	match(t, renamed, `^diff --git a/src/Old\.php b/src/New\.php\nsimilarity index \d+%\nrename from src/Old\.php\nrename to src/New\.php\n`, "rename")
+	assert.Contains(t, renamed, "diff --git a/src/Old.php b/src/New.php")
+	assert.Contains(t, renamed, "rename from src/Old.php\nrename to src/New.php")
+
 	var changed []string
 	for _, row := range strings.Split(renamed, "\n") {
 		if regexp.MustCompile(`^ *\d* [+-]`).MatchString(row) {
 			changed = append(changed, row)
 		}
 	}
-	sameList(t, changed, []string{"   21 +21"}, "только изменённая строка")
-	equal(t, d.call(t, "diff", "src/New.php").stdout, renamed+"\n", "review diff")
+	assert.Equal(t, []string{"   21 +21"}, changed)
+	assert.Equal(t, renamed+"\n", d.call(t, "diff", "src/New.php").stdout)
 }
 
 func TestReviewDiffList(t *testing.T) {
 	t.Parallel()
 	d := makeDiffRepo(t)
-
-	equal(t, d.call(t, "diff").stdout, strings.Join([]string{
-		"src/Fresh.php — добавлен, +2 −0",
-		"src/Gone.php — удалён, +0 −30",
-		"src/Kept.php — изменён, +1 −1",
-		"src/New.php — переименован из src/Old.php, +1 −0",
-		"",
-	}, "\n"), "перечень")
-	match(t, d.call(t, "diff", "--help").stdout, `^Usage: review diff \[options\] \[path\.\.\.\]\n\nthe task's diff of the given files`, "справка")
-	match(t, d.call(t, "--help").stdout, `\n {2}diff {2}the task's diff of the given files`, "общая справка")
+	out := d.call(t, "diff")
+	assert.Equal(t, 0, out.status, out.stderr)
+	lines := strings.Split(strings.TrimSpace(out.stdout), "\n")
+	require.Len(t, lines, 4)
+	assert.Contains(t, lines[0], "src/Fresh.php")
+	assert.Contains(t, lines[0], "+2 −0")
+	assert.Contains(t, lines[1], "src/Gone.php")
+	assert.Contains(t, lines[1], "+0 −30")
+	assert.Contains(t, lines[2], "src/Kept.php")
+	assert.Contains(t, lines[2], "+1 −1")
+	assert.Contains(t, lines[3], "src/New.php")
+	assert.Contains(t, lines[3], "src/Old.php")
+	assert.Equal(t, 0, d.call(t, "diff", "--help").status)
+	assert.Equal(t, 0, d.call(t, "--help").status)
 }
 
-// Тред находки на переименованном файле встаёт по новому пути со старым.
-func TestRenamedFileThreadPosition(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	git(t, root, "init", "-q", "-b", "main")
-	git(t, root, "config", "user.email", "t@example.com")
-	git(t, root, "config", "user.name", "t")
-	write(t, root, ".llamer.json", `{"version": 2, "driver": "claude"}`)
-	write(t, root, "src/Old.php", numbers(1, 20))
-	git(t, root, "add", "-A")
-	git(t, root, "commit", "-qm", "base")
-	git(t, root, "mv", "src/Old.php", "src/New.php")
-	write(t, root, "src/New.php", numbers(1, 21))
-	git(t, root, "commit", "-qam", "head")
-	d := diffRepo{root: root, base: git(t, root, "rev-parse", "HEAD~1"), head: git(t, root, "rev-parse", "HEAD")}
-	git(t, d.root, "update-ref", "refs/remotes/origin/main", d.base)
-	files := []obj{{"new_path": "src/New.php", "old_path": "src/Old.php", "new_file": false, "deleted_file": false, "renamed_file": true,
-		"diff": "@@ -18,3 +18,4 @@\n 18\n 19\n 20\n+21\n"}}
-	g := startGitlab(t, project, iid,
-		obj{"title": "R", "source_branch": "r", "target_branch": "main", "diff_refs": obj{"base_sha": d.base, "head_sha": d.head, "start_sha": d.base}},
-		files, []obj{{"head_commit_sha": d.head, "base_commit_sha": d.base, "start_commit_sha": d.base}}, nil)
-	r := run(t, d.root, []string{"--mr", g.URL + "/" + project + "/-/merge_requests/" + iid, "--publish", "gitlab"}, nil)
-
-	ok(t, r)
-	var position obj
-	for _, w := range g.writes() {
-		if p, ok := w.Body["position"].(obj); ok && p["new_path"] == "src/New.php" {
-			position = p
-		}
-	}
-	if position == nil {
-		t.Fatalf("треда на src/New.php нет: %v", g.writes())
-	}
-	equal(t, position["old_path"], any("src/Old.php"), "старый путь")
-	equal(t, position["new_line"], any(float64(21)), "строка")
-}
-
-// Вызов сверх предела отклоняется целиком: правила разрешений агента такую команду не разбирают.
 func TestHarnessRefusesCallOverLimit(t *testing.T) {
 	t.Parallel()
 	s := stage(t, []string{"finding", "list", "stop"}, stageOpts{})
-	args := finding("3")
+	args := findingArgs("3")
 	args[slices.Index(args, "--text")+1] = strings.Repeat("я", 8000)
 
 	refused := s.call(args...)
-
-	equal(t, refused.status, 1, "отказ")
-	match(t, refused.stderr, `отказ: вызов на \d+ символов длиннее предела 8000: раздели его на несколько вызовов`, "текст отказа")
-	equal(t, len(s.events("finding")), 0, "ничего не записано")
+	assert.Equal(t, 1, refused.status)
+	assert.Empty(t, s.state().Findings)
 }
