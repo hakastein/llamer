@@ -14,7 +14,7 @@ LLaMer ничего не знает о конкретном проекте и с
 
 - Linux или macOS (Windows — через WSL).
 - git 2.38 или новее (нужен `git merge-tree --write-tree`).
-- `claude` или `codex` с выполненным входом.
+- `claude`, `codex` или `agy` (Antigravity CLI) с выполненным входом.
 
 Репозиторий готовят заранее: нужна полная история коммитов (неглубокий клон дополняется
 командой `git fetch --unshallow --filter=tree:0`), исключаемые ревизии и целевая ветка MR в
@@ -250,13 +250,14 @@ Stdout содержит только YAML: результат или, с `--pref
 | Ключ | Описание | По умолчанию |
 |---|---|---|
 | `version` | Версия схемы, сейчас `2`. | обязателен |
-| `driver` | Драйвер всех этапов ревью: `claude` или `codex`. Этап меняет его своим `drivers`. | обязателен для ревью |
+| `driver` | Драйвер всех этапов ревью: `claude`, `codex` или `antigravity`. Этап меняет его своим `drivers`. | обязателен для ревью |
 | `skillPaths` | Каталоги скиллов; скилл — подкаталог с `SKILL.md`. Пути считаются от каталога конфига, `~` и `${VAR}` раскрываются, незаданная переменная — ошибка. Один скилл в двух каталогах — ошибка. Скилл с именем встроенного ошибкой не считается: этап получает встроенный. | `[]` |
 | `allow` | Команды, разрешённые всем этапам: префиксы из слов без метасимволов оболочки (`"rg"`, `"git log"`). Команды `review` разрешены всегда. | `[]` |
 | `prompt` | Строки задания, известные проекту. `protocol` дописывается в раздел «How This Run Works» после строк о поиске, `plan` заменяет план по умолчанию в разделе «Your Plan». Так проект сообщает этапам о навигации по коду, которую он поднял и разрешил в `allow`. | `{}` |
-| `drivers.<имя>.bin` | Бинарь драйвера. | `claude`, `codex` |
+| `drivers.<имя>.bin` | Бинарь драйвера. | `claude`, `codex`, `agy` |
 | `drivers.<имя>.env` | Переменные окружения этапов этого драйвера. `${VAR}` в значениях раскрывается из окружения LLaMer; переменная, в значении которой есть незаданная `${VAR}`, в этап не передаётся. | `{}` |
 | `drivers.<имя>.levels` | Лестница драйвера: уровни `{ "model", "effort" }`, сколько угодно, от одного. Этап идёт моделью своего уровня. | см. [Драйверы](#драйверы) |
+| `prices` | Справочник цен моделей в формате [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json): адрес `http(s)` или путь от каталога конфига. LLaMer читает его в начале прогона с этапами `codex` или `antigravity`; если справочник не загрузился, их цена — `$?`. | справочник LiteLLM на GitHub |
 | `stages` | Этапы: ключ — имя, значение — настройка встроенного этапа или свой этап. | `{}` |
 
 ### Встроенные этапы
@@ -343,22 +344,22 @@ Stdout содержит только YAML: результат или, с `--pref
 
 ## Драйверы
 
-Драйверов два, `claude` и `codex`, оба — из фреймворка [smith](https://github.com/hakastein/smith). Каждый
+Драйверов три — `claude`, `codex` и `antigravity`, все из фреймворка [smith](https://github.com/hakastein/smith). Каждый
 собирает команду запуска, закрывает этап в песочнице только на чтение, доставляет скиллы и разбирает поток в
 телеметрию и цену; уровень в модель и усилие переводит LLaMer.
 
-| | `claude` | `codex` |
-|---|---|---|
-| Запуск | `claude -p`, задание в stdin, `--output-format stream-json` | `codex exec --json`, задание в stdin. Команды идут через `bash -c`, не login-шелл (`allow_login_shell = false`): профиль образа сбросил бы `PATH`, и `review` пропал бы |
-| Песочница | `--permission-mode dontAsk`; `--allowedTools` — чтение, `Skill`, `review` и `allow`. Запись, веб, агенты и MCP запрещены | `--sandbox read-only`; `review` и `allow` — правилами `prefix_rule` |
-| Изоляция | Свой `CLAUDE_CONFIG_DIR` с копией `~/.claude/.credentials.json` (заданный снаружи `CLAUDE_CONFIG_DIR` берётся как есть), `--setting-sources project` | Свои `HOME` и `CODEX_HOME` на этап с копией `auth.json` и своим `config.toml` |
-| Скиллы | Только `always` и `onDemand` этапа, плагином этапа (`--plugin-dir`), имена `stage:<скилл>`. Скиллы `.claude/skills` дерева выключены через `skillOverrides` | Только `always` и `onDemand` этапа, в `$HOME/.agents/skills` этапа. Встроенные скиллы codex и скиллы дерева (`.codex/skills`, `.agents/skills`) выключены в `config.toml`. `always` подключается упоминанием `$<скилл>` |
-| Общая часть задания | Системный промпт: `--append-system-prompt-file` | Developer-сообщение: `developer_instructions` в `config.toml` (аргумент `-c` ограничен 128 КиБ) |
-| Цена | Из потока | По ценам OpenAI API (Standard, промпт длиннее 272K дороже) и usage каждого запроса из журнала сессии. Известны `gpt-6.1-sol`, `gpt-6.2-sol`, `gpt-6.2-astra` и `gpt-6.1-terra`, у остальных моделей цена `$?` |
-| Размер контекста | Пик `usage` запросов в потоке | Пик по журналу сессии |
-| Лимиты подписки | Событие `rate_limit_event`, окна `unifiedWindows` | Запись `token_count` журнала сессии, поле `rate_limits` (в потоке `--json` их нет) |
-| Сессия этапа | `projects/<каталог>/<id>.jsonl` в `CLAUDE_CONFIG_DIR` | `config.toml`, `rules/` и `sessions/` в `CODEX_HOME` этапа; usage запросов — в `cost.json` |
-| Вход | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` или учётные данные в конфиге | `CODEX_API_KEY`, `OPENAI_API_KEY` или `$CODEX_HOME/auth.json` |
+| | `claude` | `codex` | `antigravity` |
+|---|---|---|---|
+| Запуск | `claude -p`, задание в stdin, `--output-format stream-json` | `codex exec --json`, задание в stdin. Команды идут через `bash -c`, не login-шелл (`allow_login_shell = false`): профиль образа сбросил бы `PATH`, и `review` пропал бы | `agy acp --agent smith`, задание запросом `session/prompt` Agent Client Protocol |
+| Песочница | `--permission-mode dontAsk`; `--allowedTools` — чтение, `Skill`, `review` и `allow`. Запись, веб, агенты и MCP запрещены | `--sandbox read-only`; `review` и `allow` — правилами `prefix_rule` | Режим CLI «только чтение»: чтение без запросов, на команды agy спрашивает права, и smith разрешает `review` и `allow` или их цепочку через `&&`, `\|\|` и `\|` без подстановок, перенаправлений и подоболочек. Запись, веб и MCP запрещены |
+| Изоляция | Свой `CLAUDE_CONFIG_DIR` с копией `~/.claude/.credentials.json` (заданный снаружи `CLAUDE_CONFIG_DIR` берётся как есть), `--setting-sources project` | Свои `HOME` и `CODEX_HOME` на этап с копией `auth.json` и своим `config.toml` | Свой `HOME` на этап с копией `~/.gemini/antigravity-cli/antigravity-oauth-token`, агент этапа `smith` |
+| Скиллы | Только `always` и `onDemand` этапа, плагином этапа (`--plugin-dir`), имена `stage:<скилл>`. Скиллы `.claude/skills` дерева выключены через `skillOverrides` | Только `always` и `onDemand` этапа, в `$HOME/.agents/skills` этапа. Встроенные скиллы codex и скиллы дерева (`.codex/skills`, `.agents/skills`) выключены в `config.toml`. `always` подключается упоминанием `$<скилл>` | Только `always` и `onDemand` этапа, в `~/.gemini/antigravity-cli/skills` `HOME` этапа. Скиллы и правила дерева выключены. `always` агент читает по имени из задания |
+| Общая часть задания | Системный промпт: `--append-system-prompt-file` | Developer-сообщение: `developer_instructions` в `config.toml` (аргумент `-c` ограничен 128 КиБ) | Текст агента этапа `smith` |
+| Цена | Из потока | По справочнику `prices` (промпт длиннее 272K дороже) и usage каждого запроса из журнала сессии; у модели без цены в справочнике цена `$?` | По справочнику `prices` и usage ходов; ступень длинного промпта не учитывается: agy отдаёт usage хода, а не запроса |
+| Размер контекста | Пик `usage` запросов в потоке | Пик по журналу сессии | `usage_update` Agent Client Protocol |
+| Лимиты подписки | Событие `rate_limit_event`, окна `unifiedWindows` | Запись `token_count` журнала сессии, поле `rate_limits` (в потоке `--json` их нет) | `agy usage --json`, окна группы моделей этапа |
+| Сессия этапа | `projects/<каталог>/<id>.jsonl` в `CLAUDE_CONFIG_DIR` | `config.toml`, `rules/` и `sessions/` в `CODEX_HOME` этапа; usage запросов — в `cost.json` | База разговора `conversations/<id>.db` с секретами под звёздочками той же длины; продолжение — `agy --conversation <id> -p` |
+| Вход | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` или учётные данные в конфиге | `CODEX_API_KEY`, `OPENAI_API_KEY` или `$CODEX_HOME/auth.json` | `~/.gemini/antigravity-cli/antigravity-oauth-token` (`agy login`) |
 
 Лестницы по умолчанию. `drivers.<имя>.levels` заменяет лестницу целиком.
 
@@ -366,13 +367,13 @@ Stdout содержит только YAML: результат или, с `--pref
 `"assessed"`: любой его вердикт ложится на каждую из них. Ступени выше шкалы на
 более длинной лестнице этап берёт только явным `level`.
 
-| Уровень | `claude` | `codex` |
-|---|---|---|
-| 1 | `claude-sonnet-5-5` / medium | `gpt-6.2-sol` / medium |
-| 2 | `claude-sonnet-5-5` / high | `gpt-6.2-sol` / high |
-| 3 | `claude-opus-5-5` / low | `gpt-6.2-sol` / xhigh |
-| 4 | `claude-opus-5-5` / medium | `gpt-6.2-sol` / max |
-| 5 | `claude-opus-5-5` / high | `gpt-6.2-sol` / ultra |
+| Уровень | `claude` | `codex` | `antigravity` |
+|---|---|---|---|
+| 1 | `claude-sonnet-5-5` / medium | `gpt-6.2-sol` / medium | `gemini-4-neon` / medium |
+| 2 | `claude-sonnet-5-5` / high | `gpt-6.2-sol` / high | `gemini-4-neon` / high |
+| 3 | `claude-opus-5-5` / low | `gpt-6.2-sol` / xhigh | `gemini-4-neon` / xhigh |
+| 4 | `claude-opus-5-5` / medium | `gpt-6.2-sol` / max | `gemini-4-carbon` / medium |
+| 5 | `claude-opus-5-5` / high | `gpt-6.2-sol` / ultra | `gemini-4-carbon` / high |
 
 ## Окружение и preflight
 

@@ -28,7 +28,7 @@ import (
 // token — секрет в окружении прогона: заглушки «вычитывают» его из дерева, наружу он уходит вымаранным.
 const token = "glpat-...leak"
 
-var llamer, stubs string
+var llamer, stubs, litellm string
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "llamer-test-")
@@ -37,6 +37,9 @@ func TestMain(m *testing.M) {
 	}
 	llamer = filepath.Join(dir, "llamer")
 	stubs = filepath.Join(dir, "stubs")
+	if litellm, err = filepath.Abs("testdata/litellm.json"); err != nil {
+		panic(err)
+	}
 	// LLAMER_BUILD_FLAGS — флаги сборки llamer, например -race: гонки ищутся в бинарнике, а не в тестах.
 	flags := strings.Fields(os.Getenv("LLAMER_BUILD_FLAGS"))
 	for _, build := range [][]string{append(flags, "-o", llamer, "."), {"-o", filepath.Join(stubs, "claude"), "./testdata/stub"}} {
@@ -119,7 +122,7 @@ func stages(own obj, drivers map[string][]string) obj {
 // config — конфиг прогона по умолчанию: свой метод у logic и скептика, свой этап docs.
 func config() obj {
 	return obj{
-		"version": 2, "driver": "claude", "skillPaths": []string{"skills"}, "allow": []string{"rg"},
+		"version": 2, "driver": "claude", "skillPaths": []string{"skills"}, "allow": []string{"rg"}, "prices": litellm,
 		"stages": stages(obj{
 			"logic":   obj{"skills": obj{"always": []string{"reviewing"}, "onDemand": []string{"backend"}}, "allow": []string{"git log"}},
 			"skeptic": obj{"skills": obj{"always": []string{"refuting"}}},

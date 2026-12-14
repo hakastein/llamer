@@ -18,6 +18,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/hakastein/smith/drivers"
+	"github.com/hakastein/smith/prices"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
@@ -90,6 +91,13 @@ var defaultLevels = map[string][]Level{
 		{Model: "gpt-6.2-sol", Effort: "max"},
 		{Model: "gpt-6.2-sol", Effort: "ultra"},
 	},
+	"antigravity": {
+		{Model: "gemini-4-neon", Effort: "medium"},
+		{Model: "gemini-4-neon", Effort: "high"},
+		{Model: "gemini-4-neon", Effort: "xhigh"},
+		{Model: "gemini-4-carbon", Effort: "medium"},
+		{Model: "gemini-4-carbon", Effort: "high"},
+	},
 }
 
 // Driver — настройки драйвера.
@@ -120,8 +128,10 @@ type Config struct {
 	SkillPaths []string
 	Allow      []string
 	Drivers    map[string]Driver
-	Levels     map[string][]Level // лестница уровней каждого драйвера: уровень N — элемент N-1
-	Stages     []*Stage           // встроенные первыми, свои — в порядке конфига
+	// Prices — адрес http(s) или путь справочника цен LiteLLM.
+	Prices string
+	Levels map[string][]Level // лестница уровней каждого драйвера: уровень N — элемент N-1
+	Stages []*Stage           // встроенные первыми, свои — в порядке конфига
 	// Scale — шкала оценщика, уровни от 1 до Scale: самая короткая лестница среди
 	// драйверов этапов с уровнем от оценщика, чтобы любой вердикт лёг на каждую.
 	// Ступени выше шкалы на более длинной лестнице этап берёт только явным `level`.
@@ -175,6 +185,7 @@ type (
 		Prompt     *rawPrompt            `json:"prompt"`
 		Driver     string                `json:"driver"`
 		Drivers    map[string]*rawDriver `json:"drivers"`
+		Prices     string                `json:"prices"`
 		Stages     map[string]*rawStage  `json:"stages"`
 	}
 	rawPrompt struct {
@@ -535,8 +546,15 @@ func Parse(data []byte, order []string, file string, env map[string]string, sour
 	if raw.Allow == nil {
 		raw.Allow = []string{}
 	}
-	return &Config{Source: source, SkillPaths: skillPaths, Allow: raw.Allow, Drivers: driverSettings, Levels: levels, Stages: stages,
-		Scale: scale(stages, levels)}, nil
+	priceSource := prices.LiteLLM
+	if raw.Prices != "" {
+		priceSource = r.expandVars(raw.Prices, env, "prices")
+		if !strings.HasPrefix(priceSource, "https://") && !strings.HasPrefix(priceSource, "http://") {
+			priceSource = r.expandPath(raw.Prices, env, filepath.Dir(file), "prices")
+		}
+	}
+	return &Config{Source: source, SkillPaths: skillPaths, Allow: raw.Allow, Drivers: driverSettings, Prices: priceSource, Levels: levels,
+		Stages: stages, Scale: scale(stages, levels)}, nil
 }
 
 // stageOrder — ключи объекта `stages` в порядке текста: карта JSON его теряет.

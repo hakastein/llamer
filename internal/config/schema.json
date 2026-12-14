@@ -23,6 +23,9 @@
     "driver": {
       "$ref": "#/$defs/driverName"
     },
+    "prices": {
+      "$ref": "#/$defs/text"
+    },
     "drivers": {
       "type": "object",
       "additionalProperties": false,
@@ -31,6 +34,9 @@
           "$ref": "#/$defs/driver"
         },
         "codex": {
+          "$ref": "#/$defs/driver"
+        },
+        "antigravity": {
           "$ref": "#/$defs/driver"
         }
       }
@@ -89,7 +95,8 @@
     "driverName": {
       "enum": [
         "claude",
-        "codex"
+        "codex",
+        "antigravity"
       ]
     },
     "drivers": {
