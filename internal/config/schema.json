@@ -23,6 +23,9 @@
     "driver": {
       "$ref": "#/$defs/driverName"
     },
+    "prices": {
+      "$ref": "#/$defs/text"
+    },
     "drivers": {
       "type": "object",
       "additionalProperties": false,

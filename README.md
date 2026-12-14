@@ -257,6 +257,7 @@ Stdout содержит только YAML: результат или, с `--pref
 | `drivers.<имя>.bin` | Бинарь драйвера. | `claude`, `codex`, `agy` |
 | `drivers.<имя>.env` | Переменные окружения этапов этого драйвера. `${VAR}` в значениях раскрывается из окружения LLaMer; переменная, в значении которой есть незаданная `${VAR}`, в этап не передаётся. | `{}` |
 | `drivers.<имя>.levels` | Лестница драйвера: уровни `{ "model", "effort" }`, сколько угодно, от одного. Этап идёт моделью своего уровня. | см. [Драйверы](#драйверы) |
+| `prices` | Справочник цен моделей в формате [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json): адрес `http(s)` или путь от каталога конфига. LLaMer читает его в начале прогона с этапами `codex` или `antigravity`; если справочник не загрузился, их цена — `$?`. | справочник LiteLLM на GitHub |
 | `stages` | Этапы: ключ — имя, значение — настройка встроенного этапа или свой этап. | `{}` |
 
 ### Встроенные этапы
@@ -354,7 +355,7 @@ Stdout содержит только YAML: результат или, с `--pref
 | Изоляция | Свой `CLAUDE_CONFIG_DIR` с копией `~/.claude/.credentials.json` (заданный снаружи `CLAUDE_CONFIG_DIR` берётся как есть), `--setting-sources project` | Свои `HOME` и `CODEX_HOME` на этап с копией `auth.json` и своим `config.toml` | Свой `HOME` на этап с копией `~/.gemini/antigravity-cli/antigravity-oauth-token`, агент этапа `smith` |
 | Скиллы | Только `always` и `onDemand` этапа, плагином этапа (`--plugin-dir`), имена `stage:<скилл>`. Скиллы `.claude/skills` дерева выключены через `skillOverrides` | Только `always` и `onDemand` этапа, в `$HOME/.agents/skills` этапа. Встроенные скиллы codex и скиллы дерева (`.codex/skills`, `.agents/skills`) выключены в `config.toml`. `always` подключается упоминанием `$<скилл>` | Только `always` и `onDemand` этапа, в `~/.gemini/antigravity-cli/skills` `HOME` этапа. Скиллы и правила дерева выключены. `always` агент читает по имени из задания |
 | Общая часть задания | Системный промпт: `--append-system-prompt-file` | Developer-сообщение: `developer_instructions` в `config.toml` (аргумент `-c` ограничен 128 КиБ) | Текст агента этапа `smith` |
-| Цена | Из потока | По снимку цен [LiteLLM](https://github.com/BerriAI/litellm) в LLaMer (промпт длиннее 272K дороже) и usage каждого запроса из журнала сессии; у модели без цены в снимке цена `$?` | По снимку цен и usage ходов; ступень длинного промпта не учитывается: agy отдаёт usage хода, а не запроса |
+| Цена | Из потока | По справочнику `prices` (промпт длиннее 272K дороже) и usage каждого запроса из журнала сессии; у модели без цены в справочнике цена `$?` | По справочнику `prices` и usage ходов; ступень длинного промпта не учитывается: agy отдаёт usage хода, а не запроса |
 | Размер контекста | Пик `usage` запросов в потоке | Пик по журналу сессии | `usage_update` Agent Client Protocol |
 | Лимиты подписки | Событие `rate_limit_event`, окна `unifiedWindows` | Запись `token_count` журнала сессии, поле `rate_limits` (в потоке `--json` их нет) | `agy usage --json`, окна группы моделей этапа |
 | Сессия этапа | `projects/<каталог>/<id>.jsonl` в `CLAUDE_CONFIG_DIR` | `config.toml`, `rules/` и `sessions/` в `CODEX_HOME` этапа; usage запросов — в `cost.json` | База разговора `conversations/<id>.db` с секретами под звёздочками той же длины; продолжение — `agy --conversation <id> -p` |
@@ -543,7 +544,6 @@ ln -sf ~/.claude/.credentials.json …/sessions/logic-claude/.credentials.json &
 ```bash
 make go      # gofmt, go vet, тесты
 make build   # bin/llamer, статический, без CGO
-make prices  # снимок цен моделей internal/prices/prices.json из LiteLLM
 ```
 
 Тесты собирают `llamer` и прогоняют весь конвейер на заглушке `claude` и `codex`

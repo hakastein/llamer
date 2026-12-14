@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hakastein/llamer/internal/config"
 	"github.com/hakastein/llamer/internal/git"
@@ -22,6 +26,7 @@ import (
 	"github.com/hakastein/llamer/internal/runenv"
 	"github.com/hakastein/llamer/internal/stages"
 	"github.com/hakastein/smith/drivers"
+	"github.com/hakastein/smith/prices"
 	"github.com/hakastein/smith/skills"
 	"go.yaml.in/yaml/v3"
 )
@@ -97,6 +102,27 @@ func checkReadiness(ctx context.Context, cwd string, o *Options, env map[string]
 		}
 	}
 	return r, nil
+}
+
+// loadPrices читает справочник цен LiteLLM с адреса http(s) или из файла source; nil — справочник не загружен.
+func loadPrices(ctx context.Context, source string) prices.Catalog {
+	var catalog prices.Catalog
+	var err error
+	if strings.HasPrefix(source, "https://") || strings.HasPrefix(source, "http://") {
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		var data []byte
+		if data, err = prices.Fetch(ctx, http.DefaultClient, source); err == nil {
+			catalog, err = prices.Parse(data)
+		}
+	} else {
+		catalog, err = prices.Load(source)
+	}
+	if err != nil {
+		logx.Log("цены моделей не загружены (" + err.Error() + "): цена этапов неизвестна")
+		return nil
+	}
+	return catalog
 }
 
 func readTask(path string) (string, error) {
@@ -182,7 +208,16 @@ func (r *run) review() (bool, error) {
 	if err := r.env.Wrapper(harness.Name, harness.Subcommand); err != nil {
 		return false, err
 	}
-	prepared, err := r.env.Drivers(cfg.DriversInUse(), cfg.Drivers, library, cfg.SkillsInUse(), r.artifacts.Path)
+	settings := maps.Clone(cfg.Drivers)
+	// Claude Code называет цену сам, остальным драйверам её считает smith по каталогу.
+	if slices.ContainsFunc(cfg.DriversInUse(), func(d string) bool { return d != "claude" }) {
+		catalog := loadPrices(r.ctx, cfg.Prices)
+		for name, d := range settings {
+			d.Prices = catalog
+			settings[name] = d
+		}
+	}
+	prepared, err := r.env.Drivers(cfg.DriversInUse(), settings, library, cfg.SkillsInUse(), r.artifacts.Path)
 	if err != nil {
 		return false, err
 	}

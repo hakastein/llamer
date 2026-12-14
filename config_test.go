@@ -114,7 +114,7 @@ func TestConfigErrors(t *testing.T) {
 
 func TestDriverOfAllStages(t *testing.T) {
 	t.Parallel()
-	cfg := obj{"version": 2, "driver": "codex", "skillPaths": []string{"skills"},
+	cfg := obj{"version": 2, "driver": "codex", "skillPaths": []string{"skills"}, "prices": litellm,
 		"stages": obj{"logic": obj{"drivers": []string{"claude", "codex"}}, "docs": obj{"task": "Docs.", "paths": []string{"src/**"}}}}
 
 	r := run(t, makeRepo(t, cfg), worktree, nil)
