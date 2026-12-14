@@ -38,8 +38,10 @@ func Run(tk *Toolkit) (*Outcome, error) {
 	assessment := assess.State().Assessment
 	if assessment == nil {
 		var failure *cost.Stage
-		if r := assess.Record(); r != nil && !r.OK {
-			failure = r
+		if recs := assess.Records(); len(recs) > 0 {
+			if last := recs[len(recs)-1]; !last.OK {
+				failure = last
+			}
 		}
 		return &Outcome{Journal: fold(opening), Failure: failure, Records: records(opening), Done: done(opening)}, nil
 	}
@@ -48,9 +50,7 @@ func Run(tk *Toolkit) (*Outcome, error) {
 	level := assessment.Level
 	var review []*Stage
 	for _, settings := range tk.Config.AnalysisStages() {
-		for _, d := range settings.Drivers {
-			review = append(review, NewAnalysis(tk, settings, d))
-		}
+		review = append(review, NewAnalysis(tk, settings))
 	}
 	leader := review[0]
 	for _, s := range review {
@@ -121,9 +121,7 @@ func fold(stages []*Stage) *domain.State {
 func records(stages []*Stage) []*cost.Stage {
 	out := []*cost.Stage{}
 	for _, s := range stages {
-		if r := s.Record(); r != nil {
-			out = append(out, r)
-		}
+		out = append(out, s.Records()...)
 	}
 	return out
 }
@@ -131,7 +129,7 @@ func records(stages []*Stage) []*cost.Stage {
 func done(stages []*Stage) map[string]bool {
 	out := map[string]bool{}
 	for _, s := range stages {
-		if r := s.Record(); r != nil && r.OK {
+		if recs := s.Records(); len(recs) > 0 && recs[len(recs)-1].OK {
 			out[s.settings.Key] = true
 		}
 	}

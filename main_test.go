@@ -94,8 +94,9 @@ var resultKeys = []string{
 
 func baseConfig() obj {
 	return obj{
-		"version":    2,
+		"version":    3,
 		"driver":     "claude",
+		"drivers":    obj{"claude": obj{"type": "claude"}},
 		"skillPaths": []string{"skills"},
 		"allow":      []string{"rg"},
 		"stages": obj{

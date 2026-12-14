@@ -18,6 +18,7 @@ import (
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/cost"
 	"github.com/hakastein/smith/drivers"
+	"github.com/hakastein/smith/router"
 	"github.com/hakastein/smith/skills"
 )
 
@@ -25,7 +26,7 @@ import (
 type Toolkit struct {
 	Context   context.Context
 	Artifacts *artifacts.Run
-	Drivers   map[string]drivers.Driver
+	Router    *router.Router
 	Materials *materials.Materials
 	Library   *skills.Library
 	Config    *config.Config
@@ -36,13 +37,12 @@ type Toolkit struct {
 // findingCommands — пять команд записи находок нужны одинаково всем, кто их пишет.
 var findingCommands = []string{"finding", "amend", "batch", "list", "blame"}
 
-// Stage — экземпляр этапа прогона на одном драйвере: свой промпт, уровень на
-// лестнице драйвера и набор команд харнесса. Служебный этап идёт единственным
-// драйвером из конфига. Общаются этапы только журналом прогона.
+// Stage — экземпляр этапа прогона на маршруте: свой промпт, уровень на
+// лестнице выбранного профиля и набор команд харнесса. Общаются этапы только
+// журналом прогона.
 type Stage struct {
 	tk              *Toolkit
 	settings        *config.Stage
-	driver          string
 	name            string
 	templateKey     string
 	projectMemory   bool
@@ -54,22 +54,19 @@ type Stage struct {
 	threads         bool // в задании — открытые треды
 
 	journal       *domain.Journal
-	record        *cost.Stage
+	records       []*cost.Stage
 	tmpl          *template
 	responding    chan struct{}
 	markResponded sync.Once
 }
 
-func newStage(tk *Toolkit, settings *config.Stage, driver string) *Stage {
-	if driver == "" {
-		driver = settings.Drivers[0]
-	}
-	return &Stage{tk: tk, settings: settings, driver: driver, templateKey: settings.Key, relatedRequired: true,
+func newStage(tk *Toolkit, settings *config.Stage) *Stage {
+	return &Stage{tk: tk, settings: settings, templateKey: settings.Key, relatedRequired: true,
 		applies: func(*materials.Materials, *domain.State) bool { return true }, responding: make(chan struct{})}
 }
 
-// ID — имя экземпляра: ключ этапа, у этапа на нескольких драйверах — с драйвером.
-func (s *Stage) ID() string { return config.InstanceName(s.settings, s.driver) }
+// ID — имя экземпляра этапа.
+func (s *Stage) ID() string { return s.settings.Key }
 
 // Name — имя этапа в логе и артефактах.
 func (s *Stage) Name() string {
@@ -87,8 +84,8 @@ func (s *Stage) Journal() *domain.Journal {
 	return s.journal
 }
 
-// Record — запись отработавшего этапа; nil у не поднимавшегося.
-func (s *Stage) Record() *cost.Stage { return s.record }
+// Records — записи попыток отработавшего этапа; пусто у не поднимавшегося.
+func (s *Stage) Records() []*cost.Stage { return s.records }
 
 func (s *Stage) State() *domain.State { return s.Journal().State() }
 
@@ -201,6 +198,13 @@ func (s *Stage) prompt(d style, journal *domain.State) (string, error) {
 // без него она добавила бы чтение пакета на каждом ходу.
 func (s *Stage) sharesPack() bool { return s.template().has("PACK") }
 
+func attemptName(base string, n int) string {
+	if n == 1 {
+		return base
+	}
+	return fmt.Sprintf("%s-%d", base, n)
+}
+
 // Run — этап; assessed — глубина от оценщика, journal — свёртка предыдущих этапов.
 func (s *Stage) Run(assessed int, journal *domain.State) (err error) {
 	defer s.markResponding()
@@ -221,57 +225,84 @@ func (s *Stage) Run(assessed int, journal *domain.State) (err error) {
 		logx.Logf("этап «%s» не поднимается: %s", s.Name(), s.skipReason)
 		return nil
 	}
-	briefPath, err := s.tk.Artifacts.SaveBrief(s.ID(), s.brief())
-	if err != nil {
-		return err
-	}
 	level := s.settings.Level
 	if level == config.Assessed {
 		level = assessed
 	}
-	settings := s.tk.Config.Levels[s.driver][level-1]
-	prompt, err := s.prompt(styles[s.driver], journal)
-	if err != nil {
-		return err
-	}
-	promptPath := s.tk.Artifacts.SavePrompt(s.Name(), prompt)
 	shared := ""
 	if s.sharesPack() {
 		shared = s.tk.Shared
 	}
-	logx.Logf("этап «%s» пошёл: %s, уровень %d (%s/%s), промпт %d символов → %s", s.Name(), s.driver, level, settings.Model, settings.Effort, utf8.RuneCountInString(prompt), promptPath)
-	telemetry := agent.NewTelemetry(s.Name(), s.commands, s.settings.Skills.Always, m.Cwd, s.tk.Artifacts.OpenStream(s.Name()), logx.Logger)
-	go func() {
-		<-telemetry.Responding()
-		s.markResponding()
-	}()
-	outcome, err := s.tk.Drivers[s.driver].Run(s.tk.Context, drivers.Args{
-		Name: s.ID(), Model: settings.Model, Effort: settings.Effort, ProjectInstructions: s.projectMemory, Allow: s.allow(),
-		SystemPromptFile: shared, Prompt: prompt,
-		Env: []string{harness.BriefEnv + "=" + briefPath}, Skills: append(slices.Clone(s.settings.Skills.Always), s.settings.Skills.OnDemand...),
-		Cwd: m.Cwd, Timeout: 20 * time.Minute, SessionDir: s.tk.Artifacts.SessionDir(s.ID()),
-		// Ревью читает дерево целиком и зовёт команды проекта из allow: строгая песочница его этапам тесна.
-		Sandbox: drivers.Sandbox{ReadOnlyCLI: true},
-	}, telemetry)
+	rung := func(p router.Profile) config.Level { return s.tk.Config.Levels[p.Name][level-1] }
+	n := 0
+	outcome, err := s.tk.Router.Run(s.tk.Context, s.settings.Driver,
+		func(p router.Profile) string { return rung(p).Model },
+		func(p router.Profile) (*agent.Outcome, error) {
+			n++
+			if n > 1 {
+				if err := s.tk.Artifacts.ArchiveJournal(s.ID(), n-1); err != nil {
+					return nil, err
+				}
+			}
+			id := attemptName(s.ID(), n)
+			display := attemptName(s.Name(), n)
+			briefPath, err := s.tk.Artifacts.SaveBrief(id, s.brief(p.Name))
+			if err != nil {
+				return nil, err
+			}
+			lvl := rung(p)
+			prompt, err := s.prompt(styles[p.Type], journal)
+			if err != nil {
+				return nil, err
+			}
+			promptPath := s.tk.Artifacts.SavePrompt(display, prompt)
+			logx.Logf("этап «%s» пошёл: %s, уровень %d (%s/%s), промпт %d символов → %s", display, p.Name, level, lvl.Model, lvl.Effort, utf8.RuneCountInString(prompt), promptPath)
+			telemetry := agent.NewTelemetry(display, s.commands, s.settings.Skills.Always, m.Cwd, s.tk.Artifacts.OpenStream(display), logx.Logger)
+			go func() {
+				<-telemetry.Responding()
+				s.markResponding()
+			}()
+			o, err := p.Driver.Run(s.tk.Context, drivers.Args{
+				Name: id, Model: lvl.Model, Effort: lvl.Effort, ProjectInstructions: s.projectMemory, Allow: s.allow(),
+				SystemPromptFile: shared, Prompt: prompt,
+				Env: []string{harness.BriefEnv + "=" + briefPath}, Skills: append(slices.Clone(s.settings.Skills.Always), s.settings.Skills.OnDemand...),
+				Cwd: m.Cwd, Timeout: 20 * time.Minute, SessionDir: s.tk.Artifacts.SessionDir(id),
+				// Ревью читает дерево целиком и зовёт команды проекта из allow: строгая песочница его этапам тесна.
+				Sandbox: drivers.Sandbox{ReadOnlyCLI: true},
+			}, telemetry)
+			if err != nil {
+				telemetry.Close()
+				s.markResponding()
+				return nil, err
+			}
+			telemetry.Finish(o)
+			s.markResponding()
+			s.records = append(s.records, s.judged(o, display, p.Name))
+			return o, nil
+		})
 	if err != nil {
-		telemetry.Close()
 		return err
 	}
-	telemetry.Finish(outcome)
-	s.record = s.judged(outcome)
-	if !s.record.OK {
-		return s.Journal().RecordFailure(s.ID(), s.settings.Key, s.record.Reason, outcome.RateLimit)
+	if len(s.records) == 0 {
+		s.records = append(s.records, &cost.Stage{Name: s.Name(), Driver: s.settings.Driver, OK: outcome.OK, Reason: outcome.Reason, Outcome: outcome})
+	}
+	last := s.records[len(s.records)-1]
+	if !last.OK {
+		if outcome != nil && outcome.ResetsAt != nil && last.Outcome.ResetsAt == nil {
+			last.Outcome.ResetsAt = outcome.ResetsAt
+		}
+		return s.Journal().RecordFailure(s.ID(), s.settings.Key, last.Reason, last.Outcome.RateLimit)
 	}
 	return nil
 }
 
-// judged — запись этапа. Процесс этапа мог выйти чисто, потеряв работу: вызов харнесса не
+// judged — запись попытки этапа. Процесс этапа мог выйти чисто, потеряв работу: вызов харнесса не
 // дошёл до журнала или разбор не закрыт сводкой. Такой этап — сорванный, как упавший.
-func (s *Stage) judged(o *agent.Outcome) *cost.Stage {
-	r := &cost.Stage{Name: s.Name(), Driver: s.driver, OK: o.OK, Reason: o.Reason, Outcome: o}
+func (s *Stage) judged(o *agent.Outcome, name, driver string) *cost.Stage {
+	r := &cost.Stage{Name: name, Driver: driver, OK: o.OK, Reason: o.Reason, Outcome: o}
 	lost := lostWrites(o.Events)
 	if lost > 0 {
-		logx.Logf("[%s] вызовов %s, не дошедших до журнала: %d", s.Name(), harness.Name, lost)
+		logx.Logf("[%s] вызовов %s, не дошедших до журнала: %d", name, harness.Name, lost)
 	}
 	if !r.OK {
 		return r
@@ -286,24 +317,16 @@ func (s *Stage) judged(o *agent.Outcome) *cost.Stage {
 	if reason == "" {
 		return r
 	}
-	logx.Logf("этап «%s» сорван: %s", s.Name(), reason)
+	logx.Logf("этап «%s» сорван: %s", name, reason)
 	r.OK, r.Reason = false, reason
 	return r
 }
 
 // brief — задание харнесса. diffPath — изменения задачи: находка на чужой
-// строке отбивается сразу. siblings — экземпляры этого же этапа на других
-// драйверах: их находок этап не видит, увидев чужие, он не записал бы своих на
-// тех же местах. Сводит экземпляры дедупликация.
-func (s *Stage) brief() *harness.Brief {
+// строке отбивается сразу.
+func (s *Stage) brief(driver string) *harness.Brief {
 	m := s.tk.Materials
-	siblings := []string{}
-	for _, d := range s.settings.Drivers {
-		if d != s.driver {
-			siblings = append(siblings, config.InstanceName(s.settings, d))
-		}
-	}
-	b := &harness.Brief{Stage: s.ID(), Driver: s.driver, Name: s.Name(), Siblings: siblings, JournalDir: s.Journal().Dir,
+	b := &harness.Brief{Stage: s.ID(), Driver: driver, Name: s.Name(), Siblings: []string{}, JournalDir: s.Journal().Dir,
 		BaseSha: m.BaseSha(), DiffPath: m.DiffPath, Revs: m.Diff.Revs, RelatedRequired: s.relatedRequired, Commands: s.commands,
 		Scale: s.tk.Config.Scale}
 	if s.threads {
@@ -316,7 +339,7 @@ func withBase(commands ...string) []string { return append(commands, "diff", "st
 
 // NewAssess — оценщик: природа правки, риск и уровень, на котором пойдёт разбор.
 func NewAssess(tk *Toolkit) *Stage {
-	s := newStage(tk, tk.Config.Stage("assess"), "")
+	s := newStage(tk, tk.Config.Stage("assess"))
 	s.name = "оценщик"
 	s.commands = withBase("assess")
 	s.values = func(m *materials.Materials, _ *domain.State) map[string]string {
@@ -327,7 +350,7 @@ func NewAssess(tk *Toolkit) *Stage {
 
 // NewThreads — треды: сверяет наши открытые треды прошлых прогонов с текущим кодом.
 func NewThreads(tk *Toolkit) *Stage {
-	s := newStage(tk, tk.Config.Stage("threads"), "")
+	s := newStage(tk, tk.Config.Stage("threads"))
 	s.name = "треды"
 	s.commands = withBase("resolve", "thread", "list", "batch", "blame")
 	s.threads = true
@@ -362,8 +385,8 @@ var analysisTraits = map[string]traits{
 
 // NewAnalysis — разбирающий этап, встроенный или свой из конфига. У встроенного
 // свой шаблон, у своего — общий `analysis` с задачей из конфига.
-func NewAnalysis(tk *Toolkit, settings *config.Stage, driver string) *Stage {
-	s := newStage(tk, settings, driver)
+func NewAnalysis(tk *Toolkit, settings *config.Stage) *Stage {
+	s := newStage(tk, settings)
 	t, ok := analysisTraits[settings.Key]
 	if !ok {
 		t = analysisTraits["logic"]
@@ -413,7 +436,7 @@ func NewAnalysis(tk *Toolkit, settings *config.Stage, driver string) *Stage {
 
 // NewDedupe — дедупликация: помечает находки разных этапов про одно место и одну причину.
 func NewDedupe(tk *Toolkit) *Stage {
-	s := newStage(tk, tk.Config.Stage("dedupe"), "")
+	s := newStage(tk, tk.Config.Stage("dedupe"))
 	s.name = "дедупликация"
 	s.commands = withBase("dupe", "list", "batch", "blame")
 	s.applies = func(_ *materials.Materials, j *domain.State) bool { return len(j.Findings) > 1 }
@@ -426,7 +449,7 @@ func NewDedupe(tk *Toolkit) *Stage {
 
 // NewSkeptic — скептик: вердикт по каждой уцелевшей находке, вес в обе стороны.
 func NewSkeptic(tk *Toolkit) *Stage {
-	s := newStage(tk, tk.Config.Stage("skeptic"), "")
+	s := newStage(tk, tk.Config.Stage("skeptic"))
 	s.name = "скептик"
 	s.projectMemory = true
 	s.commands = withBase("verdict", "list", "blame", "batch")

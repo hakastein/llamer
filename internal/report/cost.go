@@ -85,6 +85,7 @@ func table(stages []*cost.Stage, elapsedMs int64) string {
 func writeCostJSON(path string, stages []*cost.Stage) error {
 	type entry struct {
 		Name          string             `json:"name"`
+		Driver        string             `json:"driver"`
 		Model         string             `json:"model"`
 		Effort        *string            `json:"effort"`
 		DurationMs    int64              `json:"durationMs"`
@@ -94,12 +95,13 @@ func writeCostJSON(path string, stages []*cost.Stage) error {
 		ContextTokens int64              `json:"contextTokens"`
 		Requests      *[]json.RawMessage `json:"requests,omitempty"` // usage запросов как в журнале сессии драйвера
 		OK            bool               `json:"ok"`
+		Reason        string             `json:"reason,omitempty"`
 	}
 	items := make([]entry, len(stages))
 	for i, s := range stages {
 		o := s.Outcome
-		items[i] = entry{Name: s.Name, Model: o.Model, DurationMs: o.DurationMs, Cost: o.Cost, Turns: o.Turns,
-			Tokens: o.Tokens(), ContextTokens: o.ContextTokens, OK: s.OK}
+		items[i] = entry{Name: s.Name, Driver: s.Driver, Model: o.Model, DurationMs: o.DurationMs, Cost: o.Cost, Turns: o.Turns,
+			Tokens: o.Tokens(), ContextTokens: o.ContextTokens, OK: s.OK, Reason: s.Reason}
 		if o.Effort != "" {
 			items[i].Effort = &o.Effort
 		}

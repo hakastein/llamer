@@ -154,9 +154,11 @@ type (
 	// stageResult — что этап стоил и как продолжить его сессию: команда, к которой дописывают вопрос в кавычках.
 	stageResult struct {
 		Name   string   `yaml:"name"`
+		Driver string   `yaml:"driver"`
 		Model  string   `yaml:"model"`
 		Effort *string  `yaml:"effort"`
 		OK     bool     `yaml:"ok"`
+		Reason *string  `yaml:"reason,omitempty"`
 		USD    *float64 `yaml:"usd"`
 		Resume *string  `yaml:"resume"`
 	}
@@ -174,7 +176,7 @@ func stageResults(stages []*cost.Stage) []stageResult {
 	out := []stageResult{}
 	for _, s := range stages {
 		o := s.Outcome
-		out = append(out, stageResult{Name: s.Name, Model: o.Model, Effort: optional(o.Effort), OK: s.OK, USD: o.Cost, Resume: optional(o.Resume)})
+		out = append(out, stageResult{Name: s.Name, Driver: s.Driver, Model: o.Model, Effort: optional(o.Effort), OK: s.OK, Reason: optional(s.Reason), USD: o.Cost, Resume: optional(o.Resume)})
 	}
 	return out
 }

@@ -223,18 +223,11 @@ func listed(items []string) string {
 	return strings.Join(items, "")
 }
 
-// FormatStages — разбирающие этапы прогона одной фразой: этап на нескольких
-// драйверах назван каждым экземпляром.
+// FormatStages — разбирающие этапы прогона одной фразой.
 func FormatStages(stages []*config.Stage) string {
-	var names []string
-	for _, s := range stages {
-		if len(s.Drivers) > 1 {
-			for _, d := range s.Drivers {
-				names = append(names, s.Title+" ("+config.InstanceName(s, d)+")")
-			}
-		} else {
-			names = append(names, s.Title)
-		}
+	names := make([]string, len(stages))
+	for i, s := range stages {
+		names[i] = s.Title
 	}
 	return listed(names)
 }

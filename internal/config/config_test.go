@@ -1,21 +1,49 @@
 package config_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/hakastein/llamer/internal/config"
-	_ "github.com/hakastein/smith/drivers/antigravity"
-	_ "github.com/hakastein/smith/drivers/claude"
-	_ "github.com/hakastein/smith/drivers/codex"
+	"github.com/hakastein/smith/agent"
+	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/prices"
+	"github.com/hakastein/smith/router"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type obj = map[string]any
+
+type noopDriver struct{}
+
+func (noopDriver) Run(context.Context, drivers.Args, *agent.Telemetry) (*agent.Outcome, error) {
+	return &agent.Outcome{OK: true}, nil
+}
+
+func (noopDriver) Limits(context.Context, string) (*agent.Limits, error) { return nil, nil }
+
+func testFactories(captured map[string][]drivers.Settings) router.Factories {
+	out := router.Factories{}
+	for _, typ := range []string{"claude", "codex", "antigravity"} {
+		t := typ
+		out[t] = drivers.Factory{
+			Defaults: drivers.Settings{Bin: t},
+			Gaps:     func(context.Context, drivers.Settings, map[string]string) []drivers.Gap { return nil },
+			New: func(s drivers.Settings, _ drivers.Setup) (drivers.Driver, error) {
+				if captured != nil {
+					captured[t] = append(captured[t], s)
+				}
+				return noopDriver{}, nil
+			},
+		}
+	}
+	return out
+}
 
 func testLevels(prefix string) []obj {
 	out := make([]obj, 5)
@@ -26,7 +54,13 @@ func testLevels(prefix string) []obj {
 }
 
 func minimalObj(extra obj) obj {
-	out := obj{"version": 2, "driver": "claude"}
+	out := obj{
+		"version": 3,
+		"driver":  "main",
+		"drivers": obj{
+			"main": obj{"type": "claude"},
+		},
+	}
 	for k, v := range extra {
 		out[k] = v
 	}
@@ -37,7 +71,15 @@ func parseObj(t *testing.T, raw obj, file string, env map[string]string) (*confi
 	t.Helper()
 	data, err := json.Marshal(raw)
 	require.NoError(t, err)
-	return config.Parse(data, nil, file, env, file)
+	return config.Parse(data, nil, file, testFactories(nil), env, file)
+}
+
+func envMapOf(s drivers.Settings) map[string]string {
+	m := make(map[string]string, len(s.Env))
+	for _, kv := range s.Env {
+		m[kv[0]] = kv[1]
+	}
+	return m
 }
 
 func TestParseErrors(t *testing.T) {
@@ -47,58 +89,119 @@ func TestParseErrors(t *testing.T) {
 		name string
 		raw  obj
 	}{
-		{"wrong version", obj{"version": 1, "driver": "claude"}},
+		{"v2 rejected", obj{"version": 2, "driver": "claude"}},
+		{"v1 rejected", obj{"version": 1, "driver": "claude"}},
 		{"unknown top key", minimalObj(obj{"extra": true})},
-		{"unknown service key", minimalObj(obj{"service": obj{}})},
 		{"stages not object", minimalObj(obj{"stages": []any{}})},
-		{"null driver", obj{"version": 2, "driver": nil}},
-		{"missing driver", obj{"version": 2}},
+		{"null driver", obj{"version": 3, "driver": nil, "drivers": obj{"main": obj{"type": "claude"}}}},
+		{"missing driver", obj{"version": 3, "drivers": obj{"main": obj{"type": "claude"}}}},
+		{"missing drivers", obj{"version": 3, "driver": "main"}},
+		{"root undeclared driver", obj{"version": 3, "driver": "nope", "drivers": obj{"main": obj{"type": "claude"}}}},
+		{"stage undeclared driver", minimalObj(obj{"stages": obj{"logic": obj{"driver": "nope"}}})},
+		{"candidate undeclared", obj{
+			"version": 3, "driver": "pool",
+			"drivers": obj{
+				"c1":   obj{"type": "claude"},
+				"pool": obj{"type": "fallback", "candidates": []string{"c1", "missing"}},
+			},
+		}},
+		{"cycle in drivers", obj{
+			"version": 3, "driver": "a",
+			"drivers": obj{
+				"a": obj{"type": "fallback", "candidates": []string{"b"}},
+				"b": obj{"type": "fallback", "candidates": []string{"a"}},
+			},
+		}},
+		{"unknown leaf key", obj{
+			"version": 3, "driver": "main",
+			"drivers": obj{"main": obj{"type": "claude", "unknown": true}},
+		}},
+		{"unknown composite key", obj{
+			"version": 3, "driver": "pool",
+			"drivers": obj{
+				"c1":   obj{"type": "claude"},
+				"pool": obj{"type": "fallback", "candidates": []string{"c1"}, "extra": 1},
+			},
+		}},
+		{"minRemaining above 100", obj{
+			"version": 3, "driver": "main",
+			"drivers": obj{"main": obj{"type": "claude", "minRemaining": 101}},
+		}},
+		{"minRemaining negative", obj{
+			"version": 3, "driver": "main",
+			"drivers": obj{"main": obj{"type": "claude", "minRemaining": -1}},
+		}},
+		{"minRemaining on composite", obj{
+			"version": 3, "driver": "pool",
+			"drivers": obj{
+				"c1":   obj{"type": "claude"},
+				"pool": obj{"type": "fallback", "candidates": []string{"c1"}, "minRemaining": 10},
+			},
+		}},
+		{"scope on leaf", obj{
+			"version": 3, "driver": "main",
+			"drivers": obj{"main": obj{"type": "claude", "scope": "stage"}},
+		}},
+		{"type parallel rejected", obj{
+			"version": 3, "driver": "pool",
+			"drivers": obj{
+				"c1":   obj{"type": "claude"},
+				"pool": obj{"type": "parallel", "candidates": []string{"c1"}},
+			},
+		}},
+		{"balance with composite candidate", obj{
+			"version": 3, "driver": "top",
+			"drivers": obj{
+				"c1":  obj{"type": "claude"},
+				"fb":  obj{"type": "fallback", "candidates": []string{"c1"}},
+				"top": obj{"type": "balance", "candidates": []string{"fb"}},
+			},
+		}},
+		{"uppercase driver node name", obj{
+			"version": 3, "driver": "Main",
+			"drivers": obj{"Main": obj{"type": "claude"}},
+		}},
+		{"stage plural drivers rejected", minimalObj(obj{"stages": obj{"logic": obj{"drivers": []string{"main"}}}})},
 		{"builtin logic task", minimalObj(obj{"stages": obj{"logic": obj{"task": "x"}}})},
 		{"custom stage unknown key", minimalObj(obj{"stages": obj{"docs": obj{"mandate": "x", "paths": []string{"docs/**"}}}})},
 		{"service stage paths", minimalObj(obj{"stages": obj{"assess": obj{"paths": []string{"src/**"}}}})},
-		{"builtin comments task", minimalObj(obj{"stages": obj{"comments": obj{"task": "x"}}})},
 		{"unknown prompt key", minimalObj(obj{"prompt": obj{"system": "x"}})},
 		{"empty prompt plan", minimalObj(obj{"stages": obj{"quality": obj{"prompt": obj{"plan": ""}}}})},
 		{"custom stage missing task", minimalObj(obj{"stages": obj{"docs": obj{"paths": []string{"docs/**"}}}})},
-		{"custom stage id", minimalObj(obj{"stages": obj{"docs": obj{"task": "x", "id": "docs"}}})},
-		{"custom stage singular driver", minimalObj(obj{"stages": obj{"docs": obj{"task": "x", "driver": "codex"}}})},
 		{"uppercase stage name", minimalObj(obj{"stages": obj{"Docs": obj{"task": "x"}}})},
-		{"skills as array", minimalObj(obj{"stages": obj{"docs": obj{"task": "x", "skills": []string{"a"}}}})},
 		{"skill in both lists", minimalObj(obj{"stages": obj{"docs": obj{"task": "x", "skills": obj{"always": []string{"a"}, "onDemand": []string{"a"}}}}})},
 		{"builtin skill in onDemand", minimalObj(obj{"stages": obj{"logic": obj{"skills": obj{"onDemand": []string{"reviewing-business-logic"}}}}})},
-		{"unknown skills key", minimalObj(obj{"stages": obj{"docs": obj{"task": "x", "skills": obj{"sometimes": []any{}}}}})},
 		{"level above ladder", minimalObj(obj{"stages": obj{"docs": obj{"task": "x", "level": 9}}})},
 		{"level zero", minimalObj(obj{"stages": obj{"docs": obj{"task": "x", "level": 0}}})},
 		{"level unknown string", minimalObj(obj{"stages": obj{"docs": obj{"task": "x", "level": "deep"}}})},
 		{"level float", minimalObj(obj{"stages": obj{"docs": obj{"task": "x", "level": 2.5}}})},
-		{"level above shortest stage driver ladder", minimalObj(obj{
-			"drivers": obj{"codex": obj{"levels": append(testLevels("gpt"), obj{"model": "gpt-6", "effort": "e"})}},
-			"stages":  obj{"logic": obj{"drivers": []string{"claude", "codex"}, "level": 6}},
-		})},
-		{"builtin level above driver ladder", minimalObj(obj{"drivers": obj{"claude": obj{"levels": testLevels("model")[:1]}}})},
+		{"level above shortest leaf ladder of route", obj{
+			"version": 3,
+			"driver":  "pool",
+			"drivers": obj{
+				"c1":   obj{"type": "claude", "levels": testLevels("c")[:3]},
+				"c2":   obj{"type": "codex", "levels": testLevels("g")},
+				"pool": obj{"type": "fallback", "candidates": []string{"c1", "c2"}},
+			},
+			"stages": obj{"logic": obj{"driver": "pool", "level": 4}},
+		}},
+		{"builtin level above driver ladder", obj{
+			"version": 3, "driver": "main",
+			"drivers": obj{"main": obj{"type": "claude", "levels": testLevels("model")[:1]}},
+		}},
 		{"assess level assessed", minimalObj(obj{"stages": obj{"assess": obj{"level": "assessed"}}})},
 		{"threads level assessed", minimalObj(obj{"stages": obj{"threads": obj{"level": "assessed"}}})},
-		{"unknown driver in drivers", minimalObj(obj{"drivers": obj{"gemini": obj{}}})},
-		{"top-level levels", minimalObj(obj{"levels": testLevels("model")})},
-		{"empty driver levels", minimalObj(obj{"drivers": obj{"claude": obj{"levels": []obj{}}}})},
-		{"driver level unknown key", minimalObj(obj{"drivers": obj{"codex": obj{"levels": append(testLevels("model")[1:], obj{"driver": "codex", "model": "m", "effort": "e"})}}})},
-		{"driver level missing effort", minimalObj(obj{"drivers": obj{"codex": obj{"levels": append(testLevels("model")[1:], obj{"model": "m"})}}})},
-		{"stage drivers string", minimalObj(obj{"stages": obj{"logic": obj{"drivers": "claude"}}})},
-		{"stage drivers empty", minimalObj(obj{"stages": obj{"logic": obj{"drivers": []string{}}}})},
-		{"stage drivers unknown", minimalObj(obj{"stages": obj{"logic": obj{"drivers": []string{"gemini"}}}})},
-		{"stage drivers duplicate", minimalObj(obj{"stages": obj{"docs": obj{"task": "x", "drivers": []string{"codex", "claude", "codex"}}}})},
+		{"empty driver levels", obj{
+			"version": 3, "driver": "main",
+			"drivers": obj{"main": obj{"type": "claude", "levels": []obj{}}},
+		}},
+		{"driver level missing effort", obj{
+			"version": 3, "driver": "main",
+			"drivers": obj{"main": obj{"type": "codex", "levels": []obj{{"model": "m"}}}},
+		}},
 		{"top allow shell metachar", minimalObj(obj{"allow": []string{"rg; rm -rf /"}})},
 		{"stage allow shell metachar", minimalObj(obj{"stages": obj{"skeptic": obj{"allow": []string{"rg | sh"}}}})},
 		{"unset env in skillPaths", minimalObj(obj{"skillPaths": []string{"${NOPE}/skills"}})},
-	}
-	for _, key := range config.ServiceStages {
-		cases = append(cases, struct {
-			name string
-			raw  obj
-		}{
-			name: "service stage multiple drivers: " + key,
-			raw:  minimalObj(obj{"stages": obj{key: obj{"drivers": []string{"claude", "codex"}}}}),
-		})
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -107,65 +210,42 @@ func TestParseErrors(t *testing.T) {
 			require.ErrorAs(t, err, &cfgErr)
 		})
 	}
-
-	// Разбирающий этап на двух драйверах допустим.
-	cfg, err := parseObj(t, minimalObj(obj{"stages": obj{"tests": obj{"drivers": []string{"codex", "claude"}}}}), file, nil)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"codex", "claude"}, cfg.Stage("tests").Drivers)
 }
 
-func TestDriverOfAllStages(t *testing.T) {
+func TestMinimalV3AndCustomLevels(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), ".llamer.json")
 	raw := obj{
-		"version":    2,
-		"driver":     "codex",
-		"skillPaths": []string{"skills"},
-		"stages": obj{
-			"logic": obj{"drivers": []string{"claude", "codex"}},
-			"docs":  obj{"task": "Docs.", "paths": []string{"src/**"}},
-		},
-	}
-
-	cfg, err := parseObj(t, raw, file, nil)
-	require.NoError(t, err)
-
-	for _, s := range cfg.Stages {
-		if s.Key == "logic" {
-			assert.Equal(t, []string{"claude", "codex"}, s.Drivers)
-		} else {
-			assert.Equal(t, []string{"codex"}, s.Drivers, "stage %s", s.Key)
-		}
-	}
-}
-
-func TestBuiltinStageSettingsFromConfig(t *testing.T) {
-	t.Parallel()
-	file := filepath.Join(t.TempDir(), ".llamer.json")
-	raw := obj{
-		"version": 2,
-		"driver":  "claude",
+		"version": 3,
+		"driver":  "pool",
 		"drivers": obj{
-			"claude": obj{"levels": testLevels("claude")},
-			"codex":  obj{"levels": testLevels("gpt")},
+			"c1":   obj{"type": "claude"},
+			"g1":   obj{"type": "codex", "levels": testLevels("gpt")},
+			"a1":   obj{"type": "antigravity"},
+			"pool": obj{"type": "fallback", "candidates": []string{"c1", "g1"}, "scope": "run"},
 		},
 		"stages": obj{
 			"logic": obj{"level": 4},
-			"aaa":   obj{"task": "Своё.", "drivers": []string{"claude"}},
+			"aaa":   obj{"task": "Своё.", "driver": "a1"},
 			"docs":  obj{"task": "Документация.", "paths": []string{"docs/**"}},
 		},
 	}
 	data, err := json.Marshal(raw)
 	require.NoError(t, err)
 
-	cfg, err := config.Parse(data, []string{"logic", "aaa", "docs"}, file, nil, file)
+	cfg, err := config.Parse(data, []string{"logic", "aaa", "docs"}, file, testFactories(nil), nil, file)
 	require.NoError(t, err)
 
+	assert.Equal(t, "pool", cfg.Driver)
+	assert.Len(t, cfg.Levels["c1"], 5)
+	assert.Len(t, cfg.Levels["a1"], 5)
+	assert.Equal(t, config.Level{Model: "gpt-1", Effort: "effort-1"}, cfg.Levels["g1"][0])
 	assert.Equal(t, 4, cfg.Stage("logic").Level)
 	assert.Equal(t, 2, cfg.Stage("quality").Level)
-	assert.Equal(t, config.Level{Model: "claude-4", Effort: "effort-4"}, cfg.Levels["claude"][cfg.Stage("logic").Level-1])
-	assert.Equal(t, config.Level{Model: "claude-2", Effort: "effort-2"}, cfg.Levels["claude"][cfg.Stage("quality").Level-1])
-	assert.Equal(t, "gpt-1", cfg.Levels["codex"][0].Model)
+	assert.Equal(t, "a1", cfg.Stage("aaa").Driver)
+	assert.Equal(t, "pool", cfg.Stage("docs").Driver)
+	assert.ElementsMatch(t, []string{"pool", "a1"}, cfg.Routes())
+	assert.True(t, cfg.NeedsPrices())
 
 	var analysisKeys []string
 	for _, s := range cfg.AnalysisStages() {
@@ -174,79 +254,193 @@ func TestBuiltinStageSettingsFromConfig(t *testing.T) {
 	assert.Equal(t, []string{"logic", "quality", "comments", "tests", "aaa", "docs"}, analysisKeys)
 }
 
-func TestSkillPathsExpandEnvAndConfigDir(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	tools := t.TempDir()
-	raw := minimalObj(obj{"skillPaths": []string{"${TOOLS}/skills", "local"}})
-
-	cfg, err := parseObj(t, raw, filepath.Join(dir, "review.json"), map[string]string{"TOOLS": tools})
-	require.NoError(t, err)
-	assert.Equal(t, []string{filepath.Join(tools, "skills"), filepath.Join(dir, "local")}, cfg.SkillPaths)
-}
-
-func TestDriverEnvExpansion(t *testing.T) {
+func TestNeedsPricesByLeafType(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), ".llamer.json")
-	raw := minimalObj(obj{
+	raw := obj{
+		"version": 3,
+		"driver":  "main",
 		"drivers": obj{
-			"claude": obj{
-				"env": obj{
-					"CLAUDE_HOME_HINT": "${TOOLS}/claude",
-					"PLAIN":            "x",
-					"A":                "${NOPE}",
-					"B":                "${TOOLS}:${NOPE}",
-				},
-			},
+			"claude-1": obj{"type": "claude"},
+			"claude-2": obj{"type": "claude"},
+			"unused":   obj{"type": "codex"},
+			"main":     obj{"type": "fallback", "candidates": []string{"claude-1", "claude-2"}},
 		},
-	})
-
-	cfg, err := parseObj(t, raw, file, map[string]string{"TOOLS": "/opt/tools"})
-	require.NoError(t, err)
-
-	envMap := make(map[string]string, len(cfg.Drivers["claude"].Env))
-	for _, kv := range cfg.Drivers["claude"].Env {
-		envMap[kv[0]] = kv[1]
 	}
-	assert.Equal(t, "/opt/tools/claude", envMap["CLAUDE_HOME_HINT"])
-	assert.Equal(t, "x", envMap["PLAIN"])
-	assert.NotContains(t, envMap, "A")
-	assert.NotContains(t, envMap, "B")
-	assert.NotContains(t, envMap, "TOOLS")
+	cfg, err := parseObj(t, raw, file, nil)
+	require.NoError(t, err)
+	assert.False(t, cfg.NeedsPrices())
 }
 
-func TestLocalConfigMergePatch(t *testing.T) {
+func TestSkillPathsExpandEnvAndHomeFromEnv(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	home := t.TempDir()
+	tools := t.TempDir()
+	raw := minimalObj(obj{"skillPaths": []string{"${TOOLS}/skills", "~/extra", "local"}})
+
+	cfg, err := parseObj(t, raw, filepath.Join(dir, "review.json"), map[string]string{"TOOLS": tools, "HOME": home})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		filepath.Join(tools, "skills"),
+		filepath.Join(home, "extra"),
+		filepath.Join(dir, "local"),
+	}, cfg.SkillPaths)
+}
+
+func TestLeafEnvExpansionAndConfigEnvGaps(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	home := t.TempDir()
+	file := filepath.Join(dir, ".llamer.json")
+
+	// ~ и ${VAR} в CLAUDE_CONFIG_DIR, CODEX_HOME и HOME у antigravity;
+	// незаданная ${VAR} в прочей переменной отбрасывается без пробела.
+	captured := map[string][]drivers.Settings{}
+	raw := obj{
+		"version": 3,
+		"driver":  "pool",
+		"drivers": obj{
+			"c1": obj{
+				"type": "claude",
+				"env": obj{
+					"CLAUDE_CONFIG_DIR": "~/.claude-1",
+					"EXTRA":             "${TOOLS}/x",
+					"OPT":               "${NOPE}",
+				},
+			},
+			"g1": obj{
+				"type": "codex",
+				"env": obj{
+					"CODEX_HOME": "${TOOLS}/codex",
+				},
+			},
+			"a1": obj{
+				"type": "antigravity",
+				"env": obj{
+					"HOME": "~/agy-home",
+				},
+			},
+			"pool": obj{"type": "fallback", "candidates": []string{"c1", "g1", "a1"}},
+		},
+	}
+	data, err := json.Marshal(raw)
+	require.NoError(t, err)
+	env := map[string]string{"HOME": home, "TOOLS": "/opt/tools"}
+	cfg, err := config.Parse(data, nil, file, testFactories(captured), env, file)
+	require.NoError(t, err)
+
+	ready := cfg.Graph.Check(context.Background(), cfg.Routes(), env)
+	gaps, warnings := ready.Route("pool")
+	assert.Empty(t, gaps)
+	assert.Empty(t, warnings)
+
+	_, err = router.New(cfg.Graph, ready, drivers.Setup{Env: env}, time.Now)
+	require.NoError(t, err)
+	require.Len(t, captured["claude"], 1)
+	cEnv := envMapOf(captured["claude"][0])
+	assert.Equal(t, filepath.Join(home, ".claude-1"), cEnv["CLAUDE_CONFIG_DIR"])
+	assert.Equal(t, "/opt/tools/x", cEnv["EXTRA"])
+	assert.NotContains(t, cEnv, "OPT")
+	require.Len(t, captured["codex"], 1)
+	assert.Equal(t, "/opt/tools/codex", envMapOf(captured["codex"][0])["CODEX_HOME"])
+	require.Len(t, captured["antigravity"], 1)
+	assert.Equal(t, filepath.Join(home, "agy-home"), envMapOf(captured["antigravity"][0])["HOME"])
+
+	// Незаданная ${VAR} в переменной входа даёт пробел config-env у листа.
+	missingLeaf := obj{
+		"version": 3,
+		"driver":  "ci",
+		"drivers": obj{
+			"ci": obj{"type": "claude", "env": obj{"CLAUDE_CONFIG_DIR": "${MISSING_DIR}"}},
+		},
+	}
+	cfg2, err := parseObj(t, missingLeaf, file, env)
+	require.NoError(t, err)
+	ready2 := cfg2.Graph.Check(context.Background(), cfg2.Routes(), env)
+	gaps2, warnings2 := ready2.Route("ci")
+	require.Len(t, gaps2, 1)
+	assert.Equal(t, "ci", gaps2[0].Leaf)
+	assert.Equal(t, "config-env", gaps2[0].ID)
+	assert.Empty(t, warnings2)
+
+	// В balance из такого листа и готового маршрут готов с предупреждением.
+	mixedPool := obj{
+		"version": 3,
+		"driver":  "pool",
+		"drivers": obj{
+			"ci":   obj{"type": "claude", "env": obj{"CLAUDE_CONFIG_DIR": "${MISSING_DIR}"}},
+			"ok":   obj{"type": "claude"},
+			"pool": obj{"type": "balance", "candidates": []string{"ci", "ok"}},
+		},
+	}
+	cfg3, err := parseObj(t, mixedPool, file, env)
+	require.NoError(t, err)
+	ready3 := cfg3.Graph.Check(context.Background(), cfg3.Routes(), env)
+	gaps3, warnings3 := ready3.Route("pool")
+	assert.Empty(t, gaps3)
+	require.Len(t, warnings3, 1)
+	assert.Equal(t, "ci", warnings3[0].Leaf)
+	assert.Equal(t, "config-env", warnings3[0].ID)
+}
+
+func TestLocalConfigReplaceAndMergePatch(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "review.json")
 	local := filepath.Join(dir, config.LocalFile)
 
-	base := minimalObj(obj{
+	base := obj{
+		"version":    3,
+		"driver":     "main",
 		"skillPaths": []string{"../skills"},
 		"allow":      []string{"rg", "git log"},
-		"drivers":    obj{"codex": obj{"bin": "codex-ci", "levels": testLevels("gpt")}},
-		"stages":     obj{"logic": obj{"drivers": []string{"codex"}, "level": 4}},
-	})
+		"drivers": obj{
+			"main": obj{"type": "claude", "bin": "claude-ci", "minRemaining": 10},
+			"cx":   obj{"type": "codex", "bin": "codex-ci", "levels": testLevels("gpt")},
+		},
+		"stages": obj{
+			"logic": obj{"driver": "main", "level": 4},
+		},
+	}
 	baseData, err := json.Marshal(base)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(file, baseData, 0o600))
 
-	patch := `{"allow": ["rg"], "drivers": {"codex": {"bin": "codex-mine"}}, "stages": {"logic": {"drivers": null}, "tests": {"drivers": ["codex"]}}}`
+	// Узел с type заменяет прежний узел целиком (лист -> balance без правки stages);
+	// узел без type (cx) накладывается по RFC 7396.
+	patch := `{
+		"allow": ["rg"],
+		"drivers": {
+			"c1": {"type": "claude"},
+			"c2": {"type": "claude"},
+			"main": {"type": "balance", "candidates": ["c1", "c2"]},
+			"cx": {"bin": "codex-mine"}
+		},
+		"stages": {"tests": {"driver": "cx"}}
+	}`
 	require.NoError(t, os.WriteFile(local, []byte(patch), 0o600))
 
-	cfg, err := config.Load(file, nil)
+	captured := map[string][]drivers.Settings{}
+	cfg, err := config.Load(file, testFactories(captured), nil)
 	require.NoError(t, err)
 	assert.Equal(t, file+" + "+local, cfg.Source)
-	assert.Equal(t, "codex-mine", cfg.Drivers["codex"].Bin)
-	assert.Equal(t, "gpt-1", cfg.Levels["codex"][0].Model)
-	assert.Equal(t, []string{"claude"}, cfg.Stage("logic").Drivers)
+	assert.Equal(t, []string{"c1", "c2"}, cfg.Graph.Leaves("main"))
+	assert.Equal(t, "main", cfg.Stage("logic").Driver)
 	assert.Equal(t, 4, cfg.Stage("logic").Level)
-	assert.Equal(t, []string{"codex"}, cfg.Stage("tests").Drivers)
+	assert.Equal(t, "cx", cfg.Stage("tests").Driver)
+	assert.Equal(t, "gpt-1", cfg.Levels["cx"][0].Model)
 	assert.Equal(t, []string{"rg"}, cfg.Allow)
 
+	ready := cfg.Graph.Check(context.Background(), cfg.Routes(), nil)
+	_, err = router.New(cfg.Graph, ready, drivers.Setup{}, time.Now)
+	require.NoError(t, err)
+	require.Len(t, captured["codex"], 1)
+	assert.Equal(t, "codex-mine", captured["codex"][0].Bin)
+
 	// Проверяется итог наложения.
-	require.NoError(t, os.WriteFile(local, []byte(`{"driver": "gemini"}`), 0o600))
-	_, err = config.Load(file, nil)
+	require.NoError(t, os.WriteFile(local, []byte(`{"driver": "unknown"}`), 0o600))
+	_, err = config.Load(file, testFactories(nil), nil)
 	var cfgErr *config.Error
 	require.ErrorAs(t, err, &cfgErr)
 }
@@ -256,43 +450,38 @@ func TestLadderScale(t *testing.T) {
 	file := filepath.Join(t.TempDir(), ".llamer.json")
 	six := append(testLevels("gpt"), obj{"model": "gpt-6", "effort": "effort-6"})
 
-	raw := minimalObj(obj{
-		"drivers": obj{"claude": obj{"levels": testLevels("claude")}, "codex": obj{"levels": six}},
-		"stages":  obj{"skeptic": obj{"drivers": []string{"codex"}, "level": 6}},
-	})
+	raw := obj{
+		"version": 3,
+		"driver":  "pool",
+		"drivers": obj{
+			"c1":   obj{"type": "claude", "levels": testLevels("claude")},
+			"g1":   obj{"type": "codex", "levels": six},
+			"pool": obj{"type": "fallback", "candidates": []string{"c1", "g1"}},
+		},
+		"stages": obj{"skeptic": obj{"driver": "g1", "level": 6}},
+	}
 	cfg, err := parseObj(t, raw, file, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 5, cfg.Scale)
 	assert.Equal(t, 6, cfg.Stage("skeptic").Level)
 
-	allSix := minimalObj(obj{
-		"drivers": obj{"claude": obj{"levels": append(testLevels("claude"), obj{"model": "claude-6", "effort": "effort-6"})}},
-	})
+	allSix := obj{
+		"version": 3,
+		"driver":  "c1",
+		"drivers": obj{
+			"c1": obj{"type": "claude", "levels": append(testLevels("claude"), obj{"model": "claude-6", "effort": "effort-6"})},
+		},
+	}
 	cfg, err = parseObj(t, allSix, file, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 6, cfg.Scale)
-}
-
-func TestDriversInUse(t *testing.T) {
-	t.Parallel()
-	file := filepath.Join(t.TempDir(), ".llamer.json")
-
-	cfg, err := parseObj(t, minimalObj(obj{"drivers": obj{"codex": obj{"bin": "codex-custom"}}}), file, nil)
-	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"claude"}, cfg.DriversInUse())
-
-	cfg, err = parseObj(t, minimalObj(obj{
-		"stages": obj{"tests": obj{"drivers": []string{"claude", "codex"}}},
-	}), file, nil)
-	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"claude", "codex"}, cfg.DriversInUse())
 }
 
 func TestMinimalConfigSkillsInUse(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), ".llamer.json")
 
-	cfg, err := parseObj(t, obj{"version": 2, "driver": "claude"}, file, nil)
+	cfg, err := parseObj(t, minimalObj(nil), file, nil)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{
 		"assessing-review-scope",
@@ -352,22 +541,4 @@ func TestPricesSource(t *testing.T) {
 			assert.Equal(t, c.want, cfg.Prices)
 		})
 	}
-}
-
-func TestAntigravityDriver(t *testing.T) {
-	t.Parallel()
-	file := filepath.Join(t.TempDir(), ".llamer.json")
-	raw := obj{
-		"version": 2,
-		"driver":  "antigravity",
-		"stages":  obj{"logic": obj{"drivers": []string{"antigravity"}}},
-	}
-
-	cfg, err := parseObj(t, raw, file, nil)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"antigravity"}, cfg.DriversInUse())
-	assert.Len(t, cfg.Levels["antigravity"], 5)
-	assert.Equal(t, 5, cfg.Scale)
-	_, ok := cfg.Drivers["antigravity"]
-	assert.True(t, ok)
 }

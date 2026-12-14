@@ -19,14 +19,20 @@ import (
 	artifacts "github.com/hakastein/llamer/internal/reviewartifacts"
 	"github.com/hakastein/llamer/internal/stages"
 	"github.com/hakastein/smith/agent"
+	"github.com/hakastein/smith/cost"
 	"github.com/hakastein/smith/drivers"
-	_ "github.com/hakastein/smith/drivers/antigravity"
-	_ "github.com/hakastein/smith/drivers/claude"
-	_ "github.com/hakastein/smith/drivers/codex"
+	"github.com/hakastein/smith/router"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gl "gitlab.com/gitlab-org/api/client-go"
 )
+
+const testSecret = "tok-failover-secret-987654"
+
+func TestMain(m *testing.M) {
+	_ = os.Setenv("TEST_STAGE_TOKEN", testSecret)
+	os.Exit(m.Run())
+}
 
 func isolateGit(t *testing.T) {
 	t.Helper()
@@ -54,6 +60,8 @@ func writeFile(t *testing.T, root, rel, content string) {
 	require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
 }
 
+func ptr[T any](v T) *T { return &v }
+
 type fakeRequest struct {
 	kind        string
 	base, head  string
@@ -80,10 +88,12 @@ type callRecord struct {
 type stageHandler func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error)
 
 type fakeDriver struct {
-	name     string
-	mu       sync.Mutex
-	calls    []callRecord
-	handlers map[string]stageHandler
+	name        string
+	mu          sync.Mutex
+	calls       []callRecord
+	limitModels []string
+	handlers    map[string]stageHandler
+	limits      func(ctx context.Context, model string) (*agent.Limits, error)
 }
 
 func newFakeDriver(name string, handlers map[string]stageHandler) *fakeDriver {
@@ -104,6 +114,25 @@ func (d *fakeDriver) Run(ctx context.Context, args drivers.Args, tel *agent.Tele
 		return h(ctx, args, brief, j, tel)
 	}
 	return defaultStageRun(args, brief, j, tel)
+}
+
+func (d *fakeDriver) Limits(ctx context.Context, model string) (*agent.Limits, error) {
+	d.mu.Lock()
+	d.limitModels = append(d.limitModels, model)
+	fn := d.limits
+	d.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, model)
+	}
+	return nil, nil
+}
+
+func (d *fakeDriver) recordedLimits() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]string, len(d.limitModels))
+	copy(out, d.limitModels)
+	return out
 }
 
 func (d *fakeDriver) recorded() []callRecord {
@@ -180,8 +209,9 @@ type kitOpts struct {
 	files       map[string]string
 	issue       string
 	discussions []*gl.Discussion
-	drivers     map[string]drivers.Driver
-	ctx         context.Context
+	// drivers ключуются по bin листа или по типу драйвера.
+	drivers map[string]*fakeDriver
+	ctx     context.Context
 }
 
 func buildToolkit(t *testing.T, opts kitOpts) *stages.Toolkit {
@@ -206,10 +236,36 @@ func buildToolkit(t *testing.T, opts kitOpts) *stages.Toolkit {
 
 	cfgText := opts.cfgJSON
 	if cfgText == "" {
-		cfgText = `{"version": 2, "driver": "claude"}`
+		cfgText = `{"version": 3, "driver": "claude", "drivers": {"claude": {"type": "claude"}}}`
 	}
+	factories := router.Factories{}
+	for _, typ := range []string{"claude", "codex", "antigravity"} {
+		dt := typ
+		factories[dt] = drivers.Factory{
+			Defaults: drivers.Settings{Bin: dt},
+			Gaps:     func(context.Context, drivers.Settings, map[string]string) []drivers.Gap { return nil },
+			New: func(s drivers.Settings, _ drivers.Setup) (drivers.Driver, error) {
+				if d, ok := opts.drivers[s.Bin]; ok {
+					return d, nil
+				}
+				if d, ok := opts.drivers[dt]; ok {
+					return d, nil
+				}
+				return nil, fmt.Errorf("no fake driver for bin=%q type=%q", s.Bin, dt)
+			},
+		}
+	}
+
 	cfgFile := filepath.Join(repo, ".llamer.json")
-	cfg, err := config.Parse([]byte(cfgText), nil, cfgFile, nil, cfgFile)
+	cfg, err := config.Parse([]byte(cfgText), nil, cfgFile, factories, nil, cfgFile)
+	require.NoError(t, err)
+
+	ctx := opts.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ready := cfg.Graph.Check(ctx, cfg.Routes(), nil)
+	rt, err := router.New(cfg.Graph, ready, drivers.Setup{}, time.Now)
 	require.NoError(t, err)
 
 	lib, err := stages.LoadLibrary(cfg.SkillPaths)
@@ -223,10 +279,6 @@ func buildToolkit(t *testing.T, opts kitOpts) *stages.Toolkit {
 		reqKind = "gitlab"
 	}
 	req := &fakeRequest{kind: reqKind, base: base, head: head, discussions: opts.discussions}
-	ctx := opts.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	scope, err := materials.PlanReviewScope(ctx, req, repo, false)
 	require.NoError(t, err)
 	m, err := materials.Gather(ctx, req, repo, scope, opts.issue, runArt.SaveDiff)
@@ -238,7 +290,7 @@ func buildToolkit(t *testing.T, opts kitOpts) *stages.Toolkit {
 	return &stages.Toolkit{
 		Context:   ctx,
 		Artifacts: runArt,
-		Drivers:   opts.drivers,
+		Router:    rt,
 		Materials: m,
 		Library:   lib,
 		Config:    cfg,
@@ -266,7 +318,7 @@ func TestWaveLeaderOrderAndFailure(t *testing.T) {
 		},
 	})
 
-	tk := buildToolkit(t, kitOpts{drivers: map[string]drivers.Driver{"claude": drv}})
+	tk := buildToolkit(t, kitOpts{drivers: map[string]*fakeDriver{"claude": drv}})
 	done := make(chan error, 1)
 	go func() {
 		_, err := stages.Run(tk)
@@ -293,20 +345,64 @@ func TestWaveLeaderOrderAndFailure(t *testing.T) {
 			return &agent.Outcome{OK: false, Reason: "died", Model: args.Model}, nil
 		},
 	})
-	out, err := stages.Run(buildToolkit(t, kitOpts{drivers: map[string]drivers.Driver{"claude": drvFail}}))
+	out, err := stages.Run(buildToolkit(t, kitOpts{drivers: map[string]*fakeDriver{"claude": drvFail}}))
 	require.NoError(t, err)
 	assert.True(t, out.OK())
 	assert.NotNil(t, drvFail.callOf("quality"))
 	assert.False(t, out.Done["logic"])
 	assert.True(t, out.Done["quality"])
+
+	// Если ведущий ушёл в failover до начала ответа, волна стартует по концу его первой попытки,
+	// не дожидаясь окончания второй попытки.
+	cfgJSON := `{
+		"version": 3,
+		"driver": "b",
+		"drivers": {
+			"a": {"type": "claude", "bin": "a"},
+			"b": {"type": "codex", "bin": "b"},
+			"pool": {"type": "fallback", "candidates": ["a", "b"]}
+		},
+		"stages": {
+			"logic": {"driver": "pool"}
+		}
+	}`
+	secondAttemptStarted := make(chan struct{})
+	qualityStarted := make(chan struct{})
+	var qualityOnce sync.Once
+	drvA := newFakeDriver("a", map[string]stageHandler{
+		"logic": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+			return &agent.Outcome{OK: false, Reason: "rate_limit", Model: args.Model}, nil
+		},
+	})
+	drvB := newFakeDriver("b", map[string]stageHandler{
+		"logic": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+			close(secondAttemptStarted)
+			<-qualityStarted
+			return defaultStageRun(args, brief, j, tel)
+		},
+		"quality": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+			qualityOnce.Do(func() { close(qualityStarted) })
+			return defaultStageRun(args, brief, j, tel)
+		},
+	})
+	out, err = stages.Run(buildToolkit(t, kitOpts{
+		cfgJSON: cfgJSON,
+		drivers: map[string]*fakeDriver{"a": drvA, "b": drvB},
+	}))
+	require.NoError(t, err)
+	assert.True(t, out.OK())
+	assert.True(t, out.Done["logic"])
+	assert.True(t, out.Done["quality"])
+	<-secondAttemptStarted
 }
 
 func TestPathMasksAndLeaderFallback(t *testing.T) {
 	isolateGit(t)
 	// logic не подходит по маске docs/**, tests — по **/tests/**; ведущим становится quality.
 	cfgJSON := `{
-		"version": 2,
+		"version": 3,
 		"driver": "claude",
+		"drivers": {"claude": {"type": "claude"}},
 		"stages": {
 			"logic": {"paths": ["docs/**"]},
 			"docs": {"task": "Check docs.", "paths": ["docs/**"]}
@@ -322,7 +418,7 @@ func TestPathMasksAndLeaderFallback(t *testing.T) {
 		},
 	})
 
-	tk := buildToolkit(t, kitOpts{cfgJSON: cfgJSON, drivers: map[string]drivers.Driver{"claude": drv}})
+	tk := buildToolkit(t, kitOpts{cfgJSON: cfgJSON, drivers: map[string]*fakeDriver{"claude": drv}})
 	type runRes struct {
 		out *stages.Outcome
 		err error
@@ -352,58 +448,345 @@ func TestPathMasksAndLeaderFallback(t *testing.T) {
 	}
 }
 
-func TestStageOnTwoDriversAndPartialFailure(t *testing.T) {
+func TestProfileNameDistinctFromType(t *testing.T) {
 	isolateGit(t)
 	cfgJSON := `{
-		"version": 2,
-		"driver": "claude",
-		"stages": {
-			"logic": {"drivers": ["claude", "codex"]}
+		"version": 3,
+		"driver": "main",
+		"drivers": {
+			"main": {
+				"type": "codex",
+				"bin": "main",
+				"levels": [
+					{"model": "m-1", "effort": "e1"},
+					{"model": "m-2", "effort": "e2"}
+				]
+			}
 		}
 	}`
-	claudeDrv := newFakeDriver("claude", map[string]stageHandler{
-		"logic·claude": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+	drv := newFakeDriver("main", nil)
+	out, err := stages.Run(buildToolkit(t, kitOpts{
+		cfgJSON: cfgJSON,
+		drivers: map[string]*fakeDriver{"main": drv},
+	}))
+	require.NoError(t, err)
+	assert.True(t, out.OK())
+
+	logicCall := drv.callOf("logic")
+	require.NotNil(t, logicCall)
+	assert.Equal(t, "m-1", logicCall.Args.Model)
+	assert.Equal(t, "e1", logicCall.Args.Effort)
+	assert.Contains(t, logicCall.Args.Prompt, "$reviewing-business-logic")
+	assert.Equal(t, "main", logicCall.Brief.Driver)
+
+	for _, r := range out.Records {
+		assert.Equal(t, "main", r.Driver)
+	}
+}
+
+func TestFallbackRateLimitFailover(t *testing.T) {
+	isolateGit(t)
+	cfgJSON := `{
+		"version": 3,
+		"driver": "b",
+		"drivers": {
+			"a": {
+				"type": "claude",
+				"bin": "a",
+				"levels": [
+					{"model": "c-1", "effort": "ce1"},
+					{"model": "c-2", "effort": "ce2"}
+				]
+			},
+			"b": {
+				"type": "codex",
+				"bin": "b",
+				"levels": [
+					{"model": "g-1", "effort": "ge1"},
+					{"model": "g-2", "effort": "ge2"}
+				]
+			},
+			"pool": {"type": "fallback", "candidates": ["a", "b"]}
+		},
+		"stages": {
+			"logic": {"driver": "pool"}
+		}
+	}`
+
+	drvA := newFakeDriver("a", map[string]stageHandler{
+		"logic": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
 			tel.Accept(&agent.Event{Start: true})
 			_ = j.Append(&domain.FindingEvent{
 				Meta: domain.Meta{Stage: brief.Stage, Driver: brief.Driver},
-				File: "src/Fresh.php", Line: 1, LineEnd: 1, Severity: "major", Text: "from claude",
+				File: "src/Fresh.php", Line: 1, LineEnd: 1, Severity: "major", Text: "partial from a " + testSecret,
+			})
+			return &agent.Outcome{OK: false, Reason: "rate_limit", Model: args.Model, Effort: args.Effort}, nil
+		},
+	})
+	drvB := newFakeDriver("b", map[string]stageHandler{
+		"logic": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+			tel.Accept(&agent.Event{Start: true})
+			_ = j.Append(&domain.FindingEvent{
+				Meta: domain.Meta{Stage: brief.Stage, Driver: brief.Driver},
+				File: "src/Fresh.php", Line: 2, LineEnd: 2, Severity: "minor", Text: "final from b",
 			})
 			_ = j.Append(&domain.Summary{Meta: domain.Meta{Stage: brief.Stage, Driver: brief.Driver}, Text: "ok"})
 			return &agent.Outcome{OK: true, Model: args.Model, Effort: args.Effort}, nil
 		},
 	})
-	codexDrv := newFakeDriver("codex", map[string]stageHandler{
-		"logic·codex": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
-			tel.Accept(&agent.Event{Start: true})
-			return &agent.Outcome{
-				OK: false, Reason: "rate_limit", Model: args.Model, Effort: args.Effort,
-				RateLimit: json.RawMessage(`{"status":"rejected"}`),
-			}, nil
-		},
+
+	tk := buildToolkit(t, kitOpts{
+		cfgJSON: cfgJSON,
+		drivers: map[string]*fakeDriver{"a": drvA, "b": drvB},
 	})
+	out, err := stages.Run(tk)
+	require.NoError(t, err)
+	assert.True(t, out.OK())
+	assert.True(t, out.Done["logic"])
+	assert.Empty(t, out.Journal.Failures)
+
+	// В финальном журнале только находка b; журнал a перенесён в journal-attempts и вымарывается RedactJournals.
+	require.Len(t, out.Journal.Surviving(), 1)
+	assert.Equal(t, "final from b", out.Journal.Surviving()[0].Text)
+	assert.Equal(t, "b", out.Journal.Surviving()[0].Driver)
+
+	require.NoError(t, tk.Artifacts.RedactJournals())
+	archived := filepath.Join(tk.Artifacts.Path, "journal-attempts", "logic-1.jsonl")
+	archivedData, err := os.ReadFile(archived)
+	require.NoError(t, err)
+	assert.Contains(t, string(archivedData), "partial from a")
+	assert.NotContains(t, string(archivedData), testSecret)
+	assert.Contains(t, string(archivedData), "***REDACTED***")
+
+	// Записей для logic две: сорванная на a и успешная на b.
+	var logicRecs []*cost.Stage
+	for _, r := range out.Records {
+		if r.Name == "logic" || r.Name == "logic-2" {
+			logicRecs = append(logicRecs, r)
+		}
+	}
+	require.Len(t, logicRecs, 2)
+	assert.Equal(t, "logic", logicRecs[0].Name)
+	assert.Equal(t, "a", logicRecs[0].Driver)
+	assert.False(t, logicRecs[0].OK)
+	assert.Equal(t, "rate_limit", logicRecs[0].Reason)
+	assert.Equal(t, "logic-2", logicRecs[1].Name)
+	assert.Equal(t, "b", logicRecs[1].Driver)
+	assert.True(t, logicRecs[1].OK)
+
+	callA := drvA.callOf("logic")
+	callB := drvB.callOf("logic")
+	require.NotNil(t, callA)
+	require.NotNil(t, callB)
+	assert.NotEqual(t, callA.Args.Name, callB.Args.Name)
+	assert.Equal(t, "c-1", callA.Args.Model)
+	assert.Contains(t, callA.Args.Prompt, "stage:reviewing-business-logic")
+	assert.Equal(t, "g-1", callB.Args.Model)
+	assert.Equal(t, "ge1", callB.Args.Effort)
+	assert.Contains(t, callB.Args.Prompt, "$reviewing-business-logic")
+}
+
+func TestFallbackAllRateLimitAndTimeout(t *testing.T) {
+	isolateGit(t)
+	logicPoolCfg := `{
+		"version": 3,
+		"driver": "ok",
+		"drivers": {
+			"ok": {"type": "claude", "bin": "ok"},
+			"a": {"type": "claude", "bin": "a"},
+			"b": {"type": "codex", "bin": "b"},
+			"pool": {"type": "fallback", "candidates": ["a", "b"]}
+		},
+		"stages": {
+			"logic": {"driver": "pool"}
+		}
+	}`
+	assessPoolCfg := `{
+		"version": 3,
+		"driver": "pool",
+		"drivers": {
+			"a": {"type": "claude", "bin": "a"},
+			"b": {"type": "codex", "bin": "b"},
+			"pool": {"type": "fallback", "candidates": ["a", "b"]}
+		}
+	}`
+
+	t.Run("both rate_limit on logic", func(t *testing.T) {
+		drvOK := newFakeDriver("ok", nil)
+		drvA := newFakeDriver("a", map[string]stageHandler{
+			"logic": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+				return &agent.Outcome{OK: false, Reason: "rate_limit", Model: args.Model}, nil
+			},
+		})
+		drvB := newFakeDriver("b", map[string]stageHandler{
+			"logic": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+				return &agent.Outcome{OK: false, Reason: "rate_limit", Model: args.Model}, nil
+			},
+		})
+		out, err := stages.Run(buildToolkit(t, kitOpts{
+			cfgJSON: logicPoolCfg,
+			drivers: map[string]*fakeDriver{"ok": drvOK, "a": drvA, "b": drvB},
+		}))
+		require.NoError(t, err)
+		assert.False(t, out.Done["logic"])
+		require.Len(t, out.Journal.Failures, 1)
+		assert.Equal(t, "logic", out.Journal.Failures[0].Stage)
+		assert.Equal(t, "rate_limit", out.Journal.Failures[0].Reason)
+		var logicRecs int
+		for _, r := range out.Records {
+			if r.Name == "logic" || r.Name == "logic-2" {
+				assert.False(t, r.OK)
+				logicRecs++
+			}
+		}
+		assert.Equal(t, 2, logicRecs)
+	})
+
+	t.Run("both rate_limit on assess", func(t *testing.T) {
+		drvA := newFakeDriver("a", map[string]stageHandler{
+			"assess": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+				return &agent.Outcome{OK: false, Reason: "rate_limit", Model: args.Model}, nil
+			},
+		})
+		drvB := newFakeDriver("b", map[string]stageHandler{
+			"assess": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+				return &agent.Outcome{OK: false, Reason: "rate_limit", Model: args.Model}, nil
+			},
+		})
+		out, err := stages.Run(buildToolkit(t, kitOpts{
+			cfgJSON: assessPoolCfg,
+			drivers: map[string]*fakeDriver{"a": drvA, "b": drvB},
+		}))
+		require.NoError(t, err)
+		assert.False(t, out.OK())
+		require.NotNil(t, out.Failure)
+		assert.Equal(t, "rate_limit", out.Failure.Reason)
+	})
+
+	t.Run("timeout does not failover", func(t *testing.T) {
+		drvOK := newFakeDriver("ok", nil)
+		drvA := newFakeDriver("a", map[string]stageHandler{
+			"logic": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+				return &agent.Outcome{OK: false, Reason: "timeout", Model: args.Model}, nil
+			},
+		})
+		drvB := newFakeDriver("b", nil)
+		out, err := stages.Run(buildToolkit(t, kitOpts{
+			cfgJSON: logicPoolCfg,
+			drivers: map[string]*fakeDriver{"ok": drvOK, "a": drvA, "b": drvB},
+		}))
+		require.NoError(t, err)
+		assert.False(t, out.Done["logic"])
+		assert.Nil(t, drvB.callOf("logic"))
+		require.Len(t, out.Journal.Failures, 1)
+		assert.Equal(t, "timeout", out.Journal.Failures[0].Reason)
+	})
+}
+
+func TestAllLeavesBelowMinRemainingAndLimitsModel(t *testing.T) {
+	isolateGit(t)
+	cfgJSON := `{
+		"version": 3,
+		"driver": "ok",
+		"drivers": {
+			"ok": {"type": "claude", "bin": "ok"},
+			"low": {
+				"type": "antigravity",
+				"bin": "low",
+				"minRemaining": 50,
+				"levels": [
+					{"model": "gemini-4-neon", "effort": "medium"},
+					{"model": "gemini-4-carbon", "effort": "high"}
+				]
+			}
+		},
+		"stages": {
+			"quality": {"driver": "low", "level": 2}
+		}
+	}`
+	drvOK := newFakeDriver("ok", nil)
+	drvLow := newFakeDriver("low", nil)
+	drvLow.limits = func(context.Context, string) (*agent.Limits, error) {
+		return &agent.Limits{
+			Status:  ptr("allowed"),
+			Windows: map[string]agent.Window{"five_hour": {UsedPercent: 80}}, // remaining 20 < 50
+		}, nil
+	}
 
 	out, err := stages.Run(buildToolkit(t, kitOpts{
 		cfgJSON: cfgJSON,
-		drivers: map[string]drivers.Driver{"claude": claudeDrv, "codex": codexDrv},
+		drivers: map[string]*fakeDriver{"ok": drvOK, "low": drvLow},
+	}))
+	require.NoError(t, err)
+	assert.True(t, out.OK())
+	assert.Empty(t, drvLow.recorded())
+	assert.Equal(t, []string{"gemini-4-carbon"}, drvLow.recordedLimits())
+	assert.False(t, out.Done["quality"])
+	require.Len(t, out.Journal.Failures, 1)
+	assert.Equal(t, "quality", out.Journal.Failures[0].Stage)
+	assert.Equal(t, "rate_limit", out.Journal.Failures[0].Reason)
+
+	var qualityRec *cost.Stage
+	for _, r := range out.Records {
+		if r.Name == "quality" {
+			qualityRec = r
+		}
+	}
+	require.NotNil(t, qualityRec)
+	assert.Equal(t, "low", qualityRec.Driver)
+	assert.False(t, qualityRec.OK)
+	assert.Equal(t, "rate_limit", qualityRec.Reason)
+}
+
+func TestLimitsProbedWithStageRungModel(t *testing.T) {
+	isolateGit(t)
+	cfgJSON := `{
+		"version": 3,
+		"driver": "a",
+		"drivers": {
+			"a": {
+				"type": "antigravity",
+				"bin": "a",
+				"levels": [
+					{"model": "ag-1", "effort": "medium"},
+					{"model": "ag-2", "effort": "high"}
+				]
+			},
+			"b": {
+				"type": "claude",
+				"bin": "b",
+				"levels": [
+					{"model": "cl-1", "effort": "medium"},
+					{"model": "cl-2", "effort": "high"}
+				]
+			},
+			"pool": {"type": "balance", "candidates": ["a", "b"], "scope": "stage"}
+		},
+		"stages": {
+			"quality": {"driver": "pool", "level": 2}
+		}
+	}`
+	drvA := newFakeDriver("a", nil)
+	drvA.limits = func(context.Context, string) (*agent.Limits, error) {
+		return &agent.Limits{Status: ptr("allowed"), Windows: map[string]agent.Window{"five_hour": {UsedPercent: 10}}}, nil
+	}
+	drvB := newFakeDriver("b", nil)
+	drvB.limits = func(context.Context, string) (*agent.Limits, error) {
+		return &agent.Limits{Status: ptr("allowed"), Windows: map[string]agent.Window{"five_hour": {UsedPercent: 50}}}, nil
+	}
+
+	out, err := stages.Run(buildToolkit(t, kitOpts{
+		cfgJSON: cfgJSON,
+		drivers: map[string]*fakeDriver{"a": drvA, "b": drvB},
 	}))
 	require.NoError(t, err)
 	assert.True(t, out.OK())
 
-	cc := claudeDrv.callOf("logic·claude")
-	cx := codexDrv.callOf("logic·codex")
-	require.NotNil(t, cc)
-	require.NotNil(t, cx)
-	assert.Equal(t, []string{"logic·codex"}, cc.Brief.Siblings)
-	assert.Equal(t, []string{"logic·claude"}, cx.Brief.Siblings)
-
-	assert.True(t, out.Done["logic"], "этап считается выполненным при успехе другого экземпляра")
-	require.Len(t, out.Journal.Failures, 1)
-	assert.Equal(t, "logic·codex", out.Journal.Failures[0].Stage)
-	assert.Equal(t, "logic", out.Journal.Failures[0].Key)
-	assert.Equal(t, "rate_limit", out.Journal.Failures[0].Reason)
-	assert.JSONEq(t, `{"status":"rejected"}`, string(out.Journal.Failures[0].RateLimit))
-	require.Len(t, out.Journal.Surviving(), 1)
-	assert.Equal(t, "claude", out.Journal.Surviving()[0].Driver)
+	q := drvA.callOf("quality")
+	require.NotNil(t, q)
+	assert.Equal(t, "ag-2", q.Args.Model)
+	assert.Contains(t, drvA.recordedLimits(), "ag-2")
+	assert.Contains(t, drvB.recordedLimits(), "cl-2")
 }
 
 func TestDriverArgsAndBrief(t *testing.T) {
@@ -411,12 +794,14 @@ func TestDriverArgsAndBrief(t *testing.T) {
 	skillsDir := t.TempDir()
 	writeFile(t, skillsDir, "backend/SKILL.md", "---\nname: backend\ndescription: \"Backend rules\"\n---\nBody.\n")
 	cfgObj := map[string]any{
-		"version":    2,
-		"driver":     "claude",
+		"version":    3,
+		"driver":     "claude-1",
 		"skillPaths": []string{skillsDir},
 		"allow":      []string{"rg", "git log"},
 		"drivers": map[string]any{
-			"claude": map[string]any{
+			"claude-1": map[string]any{
+				"type": "claude",
+				"bin":  "claude-1",
 				"levels": []map[string]string{
 					{"model": "c-1", "effort": "e1"},
 					{"model": "c-2", "effort": "e2"},
@@ -425,7 +810,9 @@ func TestDriverArgsAndBrief(t *testing.T) {
 					{"model": "c-5", "effort": "e5"},
 				},
 			},
-			"codex": map[string]any{
+			"codex-1": map[string]any{
+				"type": "codex",
+				"bin":  "codex-1",
 				"levels": []map[string]string{
 					{"model": "g-1", "effort": "e1"},
 					{"model": "g-2", "effort": "e2"},
@@ -438,15 +825,15 @@ func TestDriverArgsAndBrief(t *testing.T) {
 		},
 		"stages": map[string]any{
 			"logic":   map[string]any{"allow": []string{"rg", "php -l"}, "skills": map[string]any{"onDemand": []string{"backend"}}},
-			"quality": map[string]any{"drivers": []string{"codex"}},
-			"skeptic": map[string]any{"drivers": []string{"codex"}, "level": 6},
+			"quality": map[string]any{"driver": "codex-1"},
+			"skeptic": map[string]any{"driver": "codex-1", "level": 6},
 			"docs":    map[string]any{"task": "Check docs.", "paths": []string{"src/**"}},
 		},
 	}
 	cfgBytes, err := json.Marshal(cfgObj)
 	require.NoError(t, err)
 	cfgJSON := string(cfgBytes)
-	claudeDrv := newFakeDriver("claude", map[string]stageHandler{
+	claudeDrv := newFakeDriver("claude-1", map[string]stageHandler{
 		"assess": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
 			tel.Accept(&agent.Event{Start: true})
 			_ = j.Append(&domain.Assessment{
@@ -465,7 +852,7 @@ func TestDriverArgsAndBrief(t *testing.T) {
 			return &agent.Outcome{OK: true, Model: args.Model, Effort: args.Effort}, nil
 		},
 	})
-	codexDrv := newFakeDriver("codex", map[string]stageHandler{
+	codexDrv := newFakeDriver("codex-1", map[string]stageHandler{
 		"quality": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
 			tel.Accept(&agent.Event{Start: true})
 			_ = j.Append(&domain.FindingEvent{
@@ -479,7 +866,7 @@ func TestDriverArgsAndBrief(t *testing.T) {
 	tk := buildToolkit(t, kitOpts{
 		cfgJSON: cfgJSON,
 		issue:   "UNIQUE-TASK-MARKER-9876",
-		drivers: map[string]drivers.Driver{"claude": claudeDrv, "codex": codexDrv},
+		drivers: map[string]*fakeDriver{"claude-1": claudeDrv, "codex-1": codexDrv},
 	})
 	out, err := stages.Run(tk)
 	require.NoError(t, err)
@@ -532,7 +919,7 @@ func TestAssessorFailureStopsPipeline(t *testing.T) {
 		},
 	})
 
-	out, err := stages.Run(buildToolkit(t, kitOpts{drivers: map[string]drivers.Driver{"claude": drv}}))
+	out, err := stages.Run(buildToolkit(t, kitOpts{drivers: map[string]*fakeDriver{"claude": drv}}))
 	require.NoError(t, err)
 	assert.False(t, out.OK())
 	require.NotNil(t, out.Failure)
@@ -557,7 +944,7 @@ func TestStageLosingWorkAndLostHarnessWrites(t *testing.T) {
 				return &agent.Outcome{OK: true, Model: args.Model}, nil
 			},
 		})
-		out, err := stages.Run(buildToolkit(t, kitOpts{drivers: map[string]drivers.Driver{"claude": drv}}))
+		out, err := stages.Run(buildToolkit(t, kitOpts{drivers: map[string]*fakeDriver{"claude": drv}}))
 		require.NoError(t, err)
 		assert.False(t, out.Done["logic"])
 		require.Len(t, out.Journal.Failures, 1)
@@ -595,7 +982,7 @@ func TestStageLosingWorkAndLostHarnessWrites(t *testing.T) {
 					}, nil
 				},
 			})
-			out, err := stages.Run(buildToolkit(t, kitOpts{drivers: map[string]drivers.Driver{"claude": drv}}))
+			out, err := stages.Run(buildToolkit(t, kitOpts{drivers: map[string]*fakeDriver{"claude": drv}}))
 			require.NoError(t, err)
 			assert.Equal(t, !c.wantFail, out.Done["quality"])
 			if c.wantFail {
@@ -693,7 +1080,7 @@ func TestJournalFoldingAndThreads(t *testing.T) {
 
 	out, err := stages.Run(buildToolkit(t, kitOpts{
 		discussions: discussions,
-		drivers:     map[string]drivers.Driver{"claude": drv},
+		drivers:     map[string]*fakeDriver{"claude": drv},
 	}))
 	require.NoError(t, err)
 	assert.True(t, out.OK())
@@ -727,7 +1114,7 @@ func TestContextCancellationMidStage(t *testing.T) {
 
 	_, err := stages.Run(buildToolkit(t, kitOpts{
 		ctx:     ctx,
-		drivers: map[string]drivers.Driver{"claude": drv},
+		drivers: map[string]*fakeDriver{"claude": drv},
 	}))
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Nil(t, drv.callOf("dedupe"))
