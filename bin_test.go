@@ -49,7 +49,7 @@ func TestMissingTaskFile(t *testing.T) {
 func TestPreflightMissingSkill(t *testing.T) {
 	t.Parallel()
 	cfg := baseConfig()
-	cfg["stages"].(obj)["extra"] = obj{"skills": obj{"always": []string{"missing-skill"}}, "task": "Что-то ещё.", "drivers": []string{"claude"}}
+	cfg["stages"].(obj)["extra"] = obj{"skills": obj{"always": []string{"missing-skill"}}, "task": "Что-то ещё.", "driver": "claude"}
 	root := makeRepo(t, cfg)
 
 	preflight := runLlamer(t, root, append(slices.Clone(worktreeArgs), "--preflight"), nil)
@@ -65,7 +65,7 @@ func TestPreflightMissingSkill(t *testing.T) {
 
 func TestPreflightMinimalConfig(t *testing.T) {
 	t.Parallel()
-	root := makeRepo(t, obj{"version": 2, "driver": "claude"})
+	root := makeRepo(t, obj{"version": 3, "driver": "main", "drivers": obj{"main": obj{"type": "claude"}}})
 
 	preflight := runLlamer(t, root, append(slices.Clone(worktreeArgs), "--preflight"), nil)
 	assert.Equal(t, 0, preflight.status, preflight.stderr)
@@ -172,7 +172,7 @@ func TestSigtermDuringExternalCommand(t *testing.T) {
 			writeFile(t, tmp, "claude", driver)
 			require.NoError(t, os.Chmod(filepath.Join(tmp, "claude"), 0o755))
 
-			root := makeRepo(t, withKeys(baseConfig(), "drivers", obj{"claude": obj{"bin": filepath.Join(tmp, "claude")}}))
+			root := makeRepo(t, withKeys(baseConfig(), "drivers", obj{"claude": obj{"type": "claude", "bin": filepath.Join(tmp, "claude")}}))
 			args := append(slices.Clone(worktreeArgs), "--preflight")
 			if name == "git" {
 				writeFile(t, root, ".gitattributes", "src/Order.php filter=hang\n")

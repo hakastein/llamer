@@ -579,3 +579,97 @@ func TestThreadPositionRenamedFile(t *testing.T) {
 	require.NotNil(t, pos.NewLine)
 	assert.Equal(t, int64(21), *pos.NewLine)
 }
+
+func TestProfileNamesAndFailoverAttemptInResultAndCost(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	runArt, err := artifacts.Open(dir, time.Unix(1700000010, 0))
+	require.NoError(t, err)
+
+	m := sampleMaterials(t, "diff --git a/src/Fresh.php b/src/Fresh.php\n--- /dev/null\n+++ b/src/Fresh.php\n@@ -0,0 +1,2 @@\n+<?php\n+return 1;\n")
+	c1, c2 := 0.05, 0.10
+	const head = "3333333333333333333333333333333333333333"
+	r := &report.Review{
+		Journal: &domain.State{
+			Assessment: &domain.Assessment{Nature: "behavioral", Risk: "low", Level: 1, Reason: "ok"},
+			Summaries:  []*domain.Summary{{Meta: domain.Meta{Stage: "logic", Driver: "codex-1"}, Text: "ok"}},
+		},
+		Materials: m,
+		Stages: []*cost.Stage{
+			{
+				Name: "logic", Driver: "claude-2", OK: false, Reason: "rate_limit",
+				Outcome: &agent.Outcome{
+					Model: "claude-sonnet-5-5", Effort: "medium", Cost: &c1,
+					Limits: &agent.Limits{Status: ptr("rejected"), Windows: map[string]agent.Window{}},
+				},
+			},
+			{
+				Name: "logic-2", Driver: "codex-1", OK: true,
+				Outcome: &agent.Outcome{
+					Model: "gpt-6.2-sol", Effort: "medium", Cost: &c2,
+					Limits: &agent.Limits{Status: ptr("allowed"), Windows: map[string]agent.Window{"five_hour": {UsedPercent: 20}}},
+				},
+			},
+		},
+		Done:    map[string]bool{"logic": true},
+		MarkSha: head,
+		Scale:   5,
+	}
+
+	sf := r.Shortfall(nil)
+	assert.Equal(t, 0, sf.Failed)
+	assert.Empty(t, sf.Gaps)
+	assert.Equal(t, []string{head}, gitlab.CollectRevisionMarks([]string{r.Status(nil)}))
+
+	var stdout bytes.Buffer
+	d := &report.ReportDelivery{
+		Request:   fakeRequest{kind: "revisions", head: head, label: "failover"},
+		Artifacts: runArt,
+		Stdout:    &stdout,
+	}
+	d.Deliver(r)
+
+	var parsed struct {
+		OK     bool                     `yaml:"ok"`
+		Gaps   []string                 `yaml:"gaps"`
+		Limits map[string]*agent.Limits `yaml:"limits"`
+		Stages []struct {
+			Name   string  `yaml:"name"`
+			Driver string  `yaml:"driver"`
+			OK     bool    `yaml:"ok"`
+			Reason *string `yaml:"reason"`
+		} `yaml:"stages"`
+	}
+	require.NoError(t, yaml.Unmarshal(stdout.Bytes(), &parsed))
+	assert.True(t, parsed.OK)
+	assert.Empty(t, parsed.Gaps)
+	assert.Contains(t, parsed.Limits, "claude-2")
+	assert.Contains(t, parsed.Limits, "codex-1")
+	require.Len(t, parsed.Stages, 2)
+	assert.Equal(t, "logic", parsed.Stages[0].Name)
+	assert.Equal(t, "claude-2", parsed.Stages[0].Driver)
+	assert.False(t, parsed.Stages[0].OK)
+	require.NotNil(t, parsed.Stages[0].Reason)
+	assert.Equal(t, "rate_limit", *parsed.Stages[0].Reason)
+	assert.Equal(t, "logic-2", parsed.Stages[1].Name)
+	assert.Equal(t, "codex-1", parsed.Stages[1].Driver)
+	assert.True(t, parsed.Stages[1].OK)
+	assert.Nil(t, parsed.Stages[1].Reason)
+
+	report.LogCost(runArt.Path, r.Stages, 2000)
+	costData, err := os.ReadFile(filepath.Join(runArt.Path, "cost.json"))
+	require.NoError(t, err)
+	var costDoc struct {
+		Stages []struct {
+			Name   string `json:"name"`
+			Driver string `json:"driver"`
+			OK     bool   `json:"ok"`
+			Reason string `json:"reason"`
+		} `json:"stages"`
+	}
+	require.NoError(t, json.Unmarshal(costData, &costDoc))
+	require.Len(t, costDoc.Stages, 2)
+	assert.Equal(t, "claude-2", costDoc.Stages[0].Driver)
+	assert.Equal(t, "rate_limit", costDoc.Stages[0].Reason)
+	assert.Equal(t, "codex-1", costDoc.Stages[1].Driver)
+}

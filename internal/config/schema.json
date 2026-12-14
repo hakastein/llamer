@@ -1,15 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "LLaMer .llamer.json v2",
+  "title": "LLaMer .llamer.json v3",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "version",
-    "driver"
+    "driver",
+    "drivers"
   ],
   "properties": {
     "version": {
-      "const": 2
+      "const": 3
     },
     "skillPaths": {
       "$ref": "#/$defs/texts"
@@ -21,24 +22,15 @@
       "$ref": "#/$defs/prompt"
     },
     "driver": {
-      "$ref": "#/$defs/driverName"
+      "$ref": "#/$defs/text"
     },
     "prices": {
       "$ref": "#/$defs/text"
     },
     "drivers": {
       "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "claude": {
-          "$ref": "#/$defs/driver"
-        },
-        "codex": {
-          "$ref": "#/$defs/driver"
-        },
-        "antigravity": {
-          "$ref": "#/$defs/driver"
-        }
+      "additionalProperties": {
+        "$ref": "#/$defs/driverNode"
       }
     },
     "stages": {
@@ -92,21 +84,6 @@
         "pattern": "^[\\w./:@=+-]+( [\\w./:@=+-]+)*$"
       }
     },
-    "driverName": {
-      "enum": [
-        "claude",
-        "codex",
-        "antigravity"
-      ]
-    },
-    "drivers": {
-      "type": "array",
-      "minItems": 1,
-      "uniqueItems": true,
-      "items": {
-        "$ref": "#/$defs/driverName"
-      }
-    },
     "level": {
       "type": [
         "integer",
@@ -140,13 +117,30 @@
         }
       }
     },
-    "driver": {
-      "type": [
-        "object",
-        "null"
-      ],
+    "driverNode": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/leafDriver"
+        },
+        {
+          "$ref": "#/$defs/compositeDriver"
+        }
+      ]
+    },
+    "leafDriver": {
+      "type": "object",
       "additionalProperties": false,
+      "required": [
+        "type"
+      ],
       "properties": {
+        "type": {
+          "enum": [
+            "claude",
+            "codex",
+            "antigravity"
+          ]
+        },
         "bin": {
           "$ref": "#/$defs/text"
         },
@@ -175,6 +169,41 @@
               }
             }
           }
+        },
+        "minRemaining": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
+    },
+    "compositeDriver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "candidates"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "fallback",
+            "balance"
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "scope": {
+          "enum": [
+            "run",
+            "stage"
+          ]
         }
       }
     },
@@ -182,8 +211,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "drivers": {
-          "$ref": "#/$defs/drivers"
+        "driver": {
+          "$ref": "#/$defs/text"
         },
         "skills": {
           "$ref": "#/$defs/skills"
@@ -203,8 +232,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "drivers": {
-          "$ref": "#/$defs/drivers"
+        "driver": {
+          "$ref": "#/$defs/text"
         },
         "skills": {
           "$ref": "#/$defs/skills"
@@ -224,8 +253,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "drivers": {
-          "$ref": "#/$defs/drivers"
+        "driver": {
+          "$ref": "#/$defs/text"
         },
         "skills": {
           "$ref": "#/$defs/skills"
@@ -254,8 +283,8 @@
         "task": {
           "$ref": "#/$defs/text"
         },
-        "drivers": {
-          "$ref": "#/$defs/drivers"
+        "driver": {
+          "$ref": "#/$defs/text"
         },
         "skills": {
           "$ref": "#/$defs/skills"

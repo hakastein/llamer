@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +25,7 @@ import (
 	"github.com/hakastein/llamer/internal/stages"
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/prices"
+	"github.com/hakastein/smith/router"
 	"github.com/hakastein/smith/skills"
 	"go.yaml.in/yaml/v3"
 )
@@ -44,10 +43,12 @@ type gap = drivers.Gap
 
 // ready — итог проверки окружения.
 type ready struct {
-	root    string
-	config  *config.Config
-	library *skills.Library
-	gaps    []gap
+	root      string
+	config    *config.Config
+	graph     *router.Graph
+	readiness *router.Readiness
+	library   *skills.Library
+	gaps      []gap
 }
 
 func gitlabGaps(o *Options, env map[string]string) []gap {
@@ -75,7 +76,7 @@ func checkReadiness(ctx context.Context, cwd string, o *Options, factories map[s
 	if o.Config != "" {
 		file = runenv.Resolve(cwd, o.Config)
 	}
-	cfg, err := config.Load(file, env)
+	cfg, err := config.Load(file, factories, env)
 	if err != nil {
 		var cfgErr *config.Error
 		if !errors.As(err, &cfgErr) {
@@ -83,14 +84,30 @@ func checkReadiness(ctx context.Context, cwd string, o *Options, factories map[s
 		}
 		return &ready{root: root, gaps: []gap{{ID: "config", Message: cfgErr.Message}}}, nil
 	}
-	r := &ready{root: root, config: cfg, gaps: []gap{}}
-	for _, name := range cfg.DriversInUse() {
-		f, ok := factories[name]
-		if !ok {
-			return nil, fmt.Errorf("неизвестный драйвер %q", name)
+	graph := cfg.Graph
+	// Claude Code называет цену сам, остальным драйверам её считает smith по каталогу.
+	if !o.Preflight && cfg.NeedsPrices() {
+		if graph, err = cfg.WithPrices(loadPrices(ctx, cfg.Prices)); err != nil {
+			return nil, err
 		}
-		if f.Gaps != nil {
-			r.gaps = append(r.gaps, f.Gaps(ctx, cfg.Drivers[name], env)...)
+	}
+	readiness := graph.Check(ctx, cfg.Routes(), env)
+	r := &ready{root: root, config: cfg, graph: graph, readiness: readiness, gaps: []gap{}}
+	seenGap := map[router.LeafGap]bool{}
+	seenWarn := map[router.LeafGap]bool{}
+	for _, route := range cfg.Routes() {
+		gaps, warnings := readiness.Route(route)
+		for _, g := range gaps {
+			if !seenGap[g] {
+				seenGap[g] = true
+				r.gaps = append(r.gaps, gap{ID: g.ID, Message: g.Leaf + ": " + g.Message})
+			}
+		}
+		for _, w := range warnings {
+			if !seenWarn[w] {
+				seenWarn[w] = true
+				logx.Logf("профиль «%s» не готов: %s", w.Leaf, w.Message)
+			}
 		}
 	}
 	if o.Input == "gitlab" {
@@ -148,7 +165,6 @@ func readTask(path string) (string, error) {
 type run struct {
 	ctx       context.Context
 	options   *Options
-	factories map[string]drivers.Factory
 	ready     *ready
 	env       *runenv.Env
 	artifacts *artifacts.Run
@@ -217,20 +233,11 @@ func (r *run) review() (bool, error) {
 	if err := r.env.Wrapper(harness.Name, harness.Subcommand); err != nil {
 		return false, err
 	}
-	settings := maps.Clone(cfg.Drivers)
-	// Claude Code называет цену сам, остальным драйверам её считает smith по каталогу.
-	if slices.ContainsFunc(cfg.DriversInUse(), func(d string) bool { return d != "claude" }) {
-		catalog := loadPrices(r.ctx, cfg.Prices)
-		for name, d := range settings {
-			d.Prices = catalog
-			settings[name] = d
-		}
-	}
-	prepared, err := r.env.Drivers(cfg.DriversInUse(), r.factories, settings, library, cfg.SkillsInUse(), r.artifacts.Path)
+	rt, err := r.env.Router(r.ready.graph, r.ready.readiness, library, cfg.SkillsInUse(), r.artifacts.Path)
 	if err != nil {
 		return false, err
 	}
-	outcome, err := stages.Run(&stages.Toolkit{Context: r.ctx, Artifacts: r.artifacts, Drivers: prepared, Materials: m, Library: library,
+	outcome, err := stages.Run(&stages.Toolkit{Context: r.ctx, Artifacts: r.artifacts, Router: rt, Materials: m, Library: library,
 		Config: cfg, Shared: shared})
 	if err != nil {
 		return false, err
@@ -331,7 +338,7 @@ func Main(ctx context.Context, options *Options, factories map[string]drivers.Fa
 		})
 	}
 	defer cleanUp()
-	ok, err = (&run{ctx: ctx, options: options, factories: factories, ready: rd, env: env, artifacts: runArtifacts, issue: issue, stdout: stdout}).review()
+	ok, err = (&run{ctx: ctx, options: options, ready: rd, env: env, artifacts: runArtifacts, issue: issue, stdout: stdout}).review()
 	cleanUp()
 	if err == nil && cleanErr != nil {
 		return false, cleanErr
