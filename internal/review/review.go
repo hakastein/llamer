@@ -66,7 +66,7 @@ func gitlabGaps(o *Options, env map[string]string) []gap {
 // checkReadiness — проверяет только своё: git, драйверы этапов и их вход, токен
 // GitLab при GitLab-входе и наличие скиллов. Софт скиллов, навигацию и docker
 // готовит запускающий. Любой пробел останавливает прогон.
-func checkReadiness(ctx context.Context, cwd string, o *Options, env map[string]string) (*ready, error) {
+func checkReadiness(ctx context.Context, cwd string, o *Options, factories map[string]drivers.Factory, env map[string]string) (*ready, error) {
 	root, err := git.RepoRoot(ctx, cwd)
 	if err != nil {
 		return &ready{gaps: []gap{{ID: "git", Message: "git не нашёл репозиторий в " + cwd + " (" + git.FirstLine(err) + ")"}}}, nil
@@ -84,7 +84,15 @@ func checkReadiness(ctx context.Context, cwd string, o *Options, env map[string]
 		return &ready{root: root, gaps: []gap{{ID: "config", Message: cfgErr.Message}}}, nil
 	}
 	r := &ready{root: root, config: cfg, gaps: []gap{}}
-	r.gaps = append(r.gaps, drivers.Gaps(ctx, cfg.DriversInUse(), cfg.Drivers, env)...)
+	for _, name := range cfg.DriversInUse() {
+		f, ok := factories[name]
+		if !ok {
+			return nil, fmt.Errorf("неизвестный драйвер %q", name)
+		}
+		if f.Gaps != nil {
+			r.gaps = append(r.gaps, f.Gaps(ctx, cfg.Drivers[name], env)...)
+		}
+	}
 	if o.Input == "gitlab" {
 		r.gaps = append(r.gaps, gitlabGaps(o, env)...)
 	}
@@ -140,6 +148,7 @@ func readTask(path string) (string, error) {
 type run struct {
 	ctx       context.Context
 	options   *Options
+	factories map[string]drivers.Factory
 	ready     *ready
 	env       *runenv.Env
 	artifacts *artifacts.Run
@@ -217,7 +226,7 @@ func (r *run) review() (bool, error) {
 			settings[name] = d
 		}
 	}
-	prepared, err := r.env.Drivers(cfg.DriversInUse(), settings, library, cfg.SkillsInUse(), r.artifacts.Path)
+	prepared, err := r.env.Drivers(cfg.DriversInUse(), r.factories, settings, library, cfg.SkillsInUse(), r.artifacts.Path)
 	if err != nil {
 		return false, err
 	}
@@ -267,14 +276,14 @@ func (r *run) review() (bool, error) {
 	return len(failures) == 0 && shortfall.Failed == 0, nil
 }
 
-// Main — ревью или, с Preflight, только проверка окружения; ok — ревью полное или окружение готово.
-func Main(ctx context.Context, options *Options, stdout io.Writer) (bool, error) {
+// Main — ревью или, с Preflight, только проверка окружения; factories — драйверы, которые может назвать конфиг.
+func Main(ctx context.Context, options *Options, factories map[string]drivers.Factory, stdout io.Writer) (bool, error) {
 	vars, order := runenv.Environ()
 	cwd, err := os.Getwd()
 	if err != nil {
 		return false, err
 	}
-	rd, err := checkReadiness(ctx, cwd, options, vars)
+	rd, err := checkReadiness(ctx, cwd, options, factories, vars)
 	if err != nil {
 		return false, err
 	}
@@ -322,7 +331,7 @@ func Main(ctx context.Context, options *Options, stdout io.Writer) (bool, error)
 		})
 	}
 	defer cleanUp()
-	ok, err = (&run{ctx: ctx, options: options, ready: rd, env: env, artifacts: runArtifacts, issue: issue, stdout: stdout}).review()
+	ok, err = (&run{ctx: ctx, options: options, factories: factories, ready: rd, env: env, artifacts: runArtifacts, issue: issue, stdout: stdout}).review()
 	cleanUp()
 	if err == nil && cleanErr != nil {
 		return false, cleanErr

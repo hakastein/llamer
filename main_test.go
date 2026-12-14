@@ -1,10 +1,9 @@
-package main
+package main_test
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -19,120 +18,95 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 )
 
-// Тесты гоняют собранный бинарник llamer на заглушках claude и codex
-// (testdata/stub) и, где нужен GitLab, на его подделке.
-
-// token — секрет в окружении прогона: заглушки «вычитывают» его из дерева, наружу он уходит вымаранным.
 const token = "glpat-...leak"
 
-var llamer, stubs, litellm string
+var llamerBin, noopBins string
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "llamer-test-")
 	if err != nil {
 		panic(err)
 	}
-	llamer = filepath.Join(dir, "llamer")
-	stubs = filepath.Join(dir, "stubs")
-	if litellm, err = filepath.Abs("testdata/litellm.json"); err != nil {
+	llamerBin = filepath.Join(dir, "llamer")
+	noopBins = filepath.Join(dir, "bin")
+	if err := os.MkdirAll(noopBins, 0o755); err != nil {
 		panic(err)
 	}
-	// LLAMER_BUILD_FLAGS — флаги сборки llamer, например -race: гонки ищутся в бинарнике, а не в тестах.
+	// LLAMER_BUILD_FLAGS — флаги сборки llamer, например -race.
 	flags := strings.Fields(os.Getenv("LLAMER_BUILD_FLAGS"))
-	for _, build := range [][]string{append(flags, "-o", llamer, "."), {"-o", filepath.Join(stubs, "claude"), "./testdata/stub"}} {
-		if out, err := exec.Command("go", append([]string{"build"}, build...)...).CombinedOutput(); err != nil {
-			panic(string(out))
-		}
+	if out, err := exec.Command("go", append(append([]string{"build"}, flags...), "-o", llamerBin, ".")...).CombinedOutput(); err != nil {
+		panic(string(out))
 	}
-	if err := os.Symlink("claude", filepath.Join(stubs, "codex")); err != nil {
-		panic(err)
+	for _, name := range []string{"claude", "codex"} {
+		p := filepath.Join(noopBins, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			panic(err)
+		}
 	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
 
-func git(t *testing.T, dir string, args ...string) string {
+func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			t.Fatalf("git %v: %v\n%s", args, err, exit.Stderr)
-		}
-		t.Fatalf("git %v: %v", args, err)
-	}
+	cmd.Env = append(os.Environ(),
+		"HOME="+t.TempDir(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=dev",
+		"GIT_AUTHOR_EMAIL=dev@example.com",
+		"GIT_COMMITTER_NAME=dev",
+		"GIT_COMMITTER_EMAIL=dev@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v:\n%s", args, out)
 	return strings.TrimSpace(string(out))
 }
 
-func write(t *testing.T, root, path, text string) {
+func writeFile(t *testing.T, root, rel, text string) {
 	t.Helper()
-	full := filepath.Join(root, path)
-	if err := os.MkdirAll(filepath.Dir(full), 0o777); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(full, []byte(text), 0o666); err != nil {
-		t.Fatal(err)
-	}
+	full := filepath.Join(root, rel)
+	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+	require.NoError(t, os.WriteFile(full, []byte(text), 0o600))
 }
 
-func read(t *testing.T, path string) string {
+func readFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return string(data)
 }
 
 type obj = map[string]any
 
-var builtin = []string{"assess", "threads", "logic", "quality", "comments", "tests", "dedupe", "skeptic"}
+var worktreeArgs = []string{"--exclude", "main", "--head", "worktree"}
 
-// stages — этапы конфига: все встроенные и own поверх них. Драйверы этапа —
-// из drivers по ключу, иначе свои из own, иначе drivers["all"] (claude).
-func stages(own obj, drivers map[string][]string) obj {
-	all := []string{"claude"}
-	if d, ok := drivers["all"]; ok {
-		all = d
-	}
-	out := obj{}
-	for _, key := range builtin {
-		out[key] = obj{}
-	}
-	maps.Copy(out, own)
-	for key, value := range out {
-		stage := maps.Clone(value.(obj))
-		switch {
-		case drivers[key] != nil:
-			stage["drivers"] = drivers[key]
-		case stage["drivers"] == nil:
-			stage["drivers"] = all
-		}
-		out[key] = stage
-	}
-	return out
+var resultKeys = []string{
+	"version", "input", "head", "ok", "base", "assessment", "findings", "summaries",
+	"resolvedThreads", "gaps", "notices", "cost", "limits", "stages", "report", "result", "artifacts",
 }
 
-// config — конфиг прогона по умолчанию: свой метод у logic и скептика, свой этап docs.
-func config() obj {
+func baseConfig() obj {
 	return obj{
-		"version": 2, "driver": "claude", "skillPaths": []string{"skills"}, "allow": []string{"rg"}, "prices": litellm,
-		"stages": stages(obj{
+		"version":    2,
+		"driver":     "claude",
+		"skillPaths": []string{"skills"},
+		"allow":      []string{"rg"},
+		"stages": obj{
 			"logic":   obj{"skills": obj{"always": []string{"reviewing"}, "onDemand": []string{"backend"}}, "allow": []string{"git log"}},
 			"skeptic": obj{"skills": obj{"always": []string{"refuting"}}},
 			"docs":    obj{"task": "Документация.", "paths": []string{"docs/**"}},
-		}, nil),
+		},
 	}
 }
 
-// with — копия конфига с ключами верхнего уровня поверх.
-func with(c obj, kv ...any) obj {
+func withKeys(c obj, kv ...any) obj {
 	out := maps.Clone(c)
 	for i := 0; i < len(kv); i += 2 {
 		out[kv[i].(string)] = kv[i+1]
@@ -140,104 +114,71 @@ func with(c obj, kv ...any) obj {
 	return out
 }
 
-// levels — лестница из пяти уровней на моделях `<prefix>-<номер>`.
-func levels(prefix string) []obj {
-	var out []obj
-	for n := 1; n <= 5; n++ {
-		out = append(out, obj{"model": fmt.Sprintf("%s-%d", prefix, n), "effort": fmt.Sprintf("effort-%d", n)})
-	}
-	return out
-}
-
-func stubEnvOf(name, stage string) obj { return obj{"claude": obj{"env": obj{name: stage}}} }
-
-// worktree — ветка с незакоммиченным против main, как разбирает свою ветку разработчик.
-var worktree = []string{"--exclude", "main", "--head", "worktree"}
-
-// makeRepo — ветка feature/dev-7-orders ответвилась от main, после чего main
-// ушла вперёд: чужая правка из main в разбор попадать не должна. В рабочем
-// дереве — незакоммиченная правка и неотслеживаемый файл.
 func makeRepo(t *testing.T, cfg obj) string {
 	t.Helper()
-	// На macOS TMPDIR лежит за симлинком /var → /private/var, а llamer видит корень репозитория по git.
 	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	git(t, root, "init", "-q", "-b", "main")
-	git(t, root, "config", "user.email", "dev@example.com")
-	git(t, root, "config", "user.name", "dev")
+	require.NoError(t, err)
+	runGit(t, root, "init", "-q", "-b", "main")
 	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, root, ".llamer.json", string(data))
-	write(t, root, "skills/reviewing/SKILL.md", "---\nname: reviewing\n---\nМетод разбора.\n")
-	write(t, root, "skills/refuting/SKILL.md", "---\nname: refuting\n---\nМетод скептика.\n")
-	write(t, root, "skills/backend/SKILL.md", "---\nname: backend\ndescription: \"Use when the request touches PHP\"\n---\nСоглашения бэкенда.\n")
-	write(t, root, "src/Order.php", "<?php\n\nfunction total() {\n    return 1;\n}\n")
-	git(t, root, "add", "-A")
-	git(t, root, "commit", "-q", "-m", "init")
+	require.NoError(t, err)
+	writeFile(t, root, ".llamer.json", string(data))
+	writeFile(t, root, "skills/reviewing/SKILL.md", "---\nname: reviewing\n---\nМетод разбора.\n")
+	writeFile(t, root, "skills/refuting/SKILL.md", "---\nname: refuting\n---\nМетод скептика.\n")
+	writeFile(t, root, "skills/backend/SKILL.md", "---\nname: backend\ndescription: \"Use when the request touches PHP\"\n---\nСоглашения бэкенда.\n")
+	writeFile(t, root, "src/Order.php", "<?php\n\nfunction total() {\n    return 1;\n}\n")
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "commit", "-q", "-m", "init")
 
-	git(t, root, "checkout", "-q", "-b", "feature/dev-7-orders")
-	write(t, root, "src/Order.php", "<?php\n\nfunction total() {\n    return 2;\n}\n")
-	git(t, root, "commit", "-q", "-am", "feature")
+	runGit(t, root, "checkout", "-q", "-b", "feature/dev-7-orders")
+	writeFile(t, root, "src/Order.php", "<?php\n\nfunction total() {\n    return 2;\n}\n")
+	runGit(t, root, "commit", "-q", "-am", "feature")
 
-	git(t, root, "checkout", "-q", "main")
-	write(t, root, "src/Foreign.php", "<?php\n\nfunction foreign() {}\n")
-	git(t, root, "add", "-A")
-	git(t, root, "commit", "-q", "-m", "main moved on")
-	git(t, root, "checkout", "-q", "feature/dev-7-orders")
+	runGit(t, root, "checkout", "-q", "main")
+	writeFile(t, root, "src/Foreign.php", "<?php\n\nfunction foreign() {}\n")
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "commit", "-q", "-m", "main moved on")
+	runGit(t, root, "checkout", "-q", "feature/dev-7-orders")
 
-	write(t, root, "src/Order.php", "<?php\n\nfunction total() {\n    return 3;\n}\n")
-	write(t, root, "src/Fresh.php", "<?php\n\nfunction fresh() {\n    return 4;\n}\n")
+	writeFile(t, root, "src/Order.php", "<?php\n\nfunction total() {\n    return 3;\n}\n")
+	writeFile(t, root, "src/Fresh.php", "<?php\n\nfunction fresh() {\n    return 4;\n}\n")
 	return root
 }
 
-type result struct {
+type runResult struct {
 	status         int
 	stdout, stderr string
-	launches       []obj
-	answer         obj // stdout, разобранный как YAML
-	home           string
-	env            map[string]string
+	answer         obj
 }
 
-func (r *result) launch(t *testing.T, stage string) obj {
+func (r *runResult) list(key string) []any {
+	l, _ := r.answer[key].([]any)
+	return l
+}
+
+func gapIDs(r *runResult) []string {
+	var ids []string
+	for _, g := range r.list("gaps") {
+		ids = append(ids, g.(obj)["id"].(string))
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func yamlTopKeys(t *testing.T, stdout string) []string {
 	t.Helper()
-	for _, l := range r.launches {
-		if l["stage"] == stage {
-			return l
-		}
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(stdout), &doc))
+	require.NotEmpty(t, doc.Content)
+	var keys []string
+	for i := 0; i < len(doc.Content[0].Content); i += 2 {
+		keys = append(keys, doc.Content[0].Content[i].Value)
 	}
-	t.Fatalf("этап %s не запускался", stage)
-	return nil
+	return keys
 }
 
-func (r *result) stages() []string {
-	var names []string
-	for _, l := range r.launches {
-		names = append(names, l["stage"].(string))
-	}
-	slices.Sort(names)
-	return names
-}
-
-// prompts — задания этапов по имени.
-func (r *result) prompts() map[string]string {
-	out := map[string]string{}
-	for _, l := range r.launches {
-		out[l["stage"].(string)] = l["prompt"].(string)
-	}
-	return out
-}
-
-// started — секунда последнего прогона в каждом репозитории: каталог прогона
-// назван с точностью до секунды, и прогоны подряд в одну секунду делили бы его.
 var started sync.Map
 
-// run — прогон llamer в root на заглушках: свой HOME, без личных кредов и конфигов.
-func run(t *testing.T, root string, args []string, extra map[string]string) *result {
+func runLlamer(t *testing.T, root string, args []string, extra map[string]string) *runResult {
 	t.Helper()
 	if last, ok := started.Load(root); ok && !slices.Contains(args, "--preflight") {
 		if wait := time.Until(last.(time.Time).Truncate(time.Second).Add(time.Second)); wait > 0 {
@@ -247,7 +188,7 @@ func run(t *testing.T, root string, args []string, extra map[string]string) *res
 	started.Store(root, time.Now())
 	home := t.TempDir()
 	codexHome := filepath.Join(home, ".codex")
-	write(t, codexHome, "auth.json", `{"auth_mode":"stub"}`)
+	writeFile(t, codexHome, "auth.json", `{"auth_mode":"test"}`)
 	env := map[string]string{}
 	for _, kv := range os.Environ() {
 		name, value, _ := strings.Cut(kv, "=")
@@ -256,10 +197,17 @@ func run(t *testing.T, root string, args []string, extra map[string]string) *res
 	for _, name := range []string{"CLAUDE_CONFIG_DIR", "GITLAB_URL", "CI_SERVER_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"} {
 		delete(env, name)
 	}
-	maps.Copy(env, map[string]string{"HOME": home, "PATH": stubs + ":" + os.Getenv("PATH"), "CLAUDE_CODE_OAUTH_TOKEN": "stub-oauth-token-value",
-		"CODEX_HOME": codexHome, "TMPDIR": home, "GITLAB_TOKEN": token})
+	maps.Copy(env, map[string]string{
+		"HOME":                    home,
+		"PATH":                    noopBins + ":" + os.Getenv("PATH"),
+		"CLAUDE_CODE_OAUTH_TOKEN": "test-oauth-token-value",
+		"CODEX_HOME":              codexHome,
+		"TMPDIR":                  home,
+		"GITLAB_TOKEN":            token,
+		"GIT_CONFIG_NOSYSTEM":     "1",
+	})
 	maps.Copy(env, extra)
-	cmd := exec.Command(llamer, args...)
+	cmd := exec.Command(llamerBin, args...)
 	cmd.Dir = root
 	for name, value := range env {
 		cmd.Env = append(cmd.Env, name+"="+value)
@@ -267,7 +215,7 @@ func run(t *testing.T, root string, args []string, extra map[string]string) *res
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	r := &result{stdout: stdout.String(), stderr: stderr.String(), home: env["TMPDIR"], env: env}
+	r := &runResult{stdout: stdout.String(), stderr: stderr.String()}
 	var exit *exec.ExitError
 	switch {
 	case errors.As(err, &exit):
@@ -275,72 +223,45 @@ func run(t *testing.T, root string, args []string, extra map[string]string) *res
 	case err != nil:
 		t.Fatal(err)
 	}
-	if data, err := os.ReadFile(filepath.Join(r.home, "launches.jsonl")); err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-			var l obj
-			if err := json.Unmarshal([]byte(line), &l); err != nil {
-				t.Fatal(err)
-			}
-			r.launches = append(r.launches, l)
-		}
-	}
 	if strings.HasPrefix(r.stdout, "version:") {
-		if err := yaml.Unmarshal([]byte(r.stdout), &r.answer); err != nil {
-			t.Fatalf("stdout не YAML: %v\n%s", err, r.stdout)
-		}
+		require.NoError(t, yaml.Unmarshal([]byte(r.stdout), &r.answer), "stdout:\n%s", r.stdout)
 	}
 	return r
 }
 
-func (r *result) str(key string) string {
-	s, _ := r.answer[key].(string)
-	return s
+type glRequest struct {
+	Method, Path string
+	Body         obj
 }
 
-func (r *result) list(key string) []any {
-	l, _ := r.answer[key].([]any)
-	return l
-}
-
-// request — запрос к подделке GitLab.
-type request struct {
-	Method, Path, Query, Token string
-	Body                       obj
-}
-
-// gitlab — подделка GitLab REST API: отвечает тем, что дал тест, запись
-// отвечает созданной сущностью, каждый запрос остаётся в requests, а
-// опубликованная заметка — в обсуждениях MR. Привязанный к строкам тред
-// возвращается DiffNote — так делает GitLab.
-type gitlab struct {
+type fakeGitlab struct {
 	*httptest.Server
-	mu          sync.Mutex
-	requests    []request
-	discussions []any
+	mu       sync.Mutex
+	requests []glRequest
 }
 
-func (g *gitlab) writes() []request {
+func (g *fakeGitlab) writes() []glRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	var out []request
+	var out []glRequest
 	for _, r := range g.requests {
-		if r.Method != "GET" {
+		if r.Method != http.MethodGet {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-func (g *gitlab) all() []request {
+func (g *fakeGitlab) all() []glRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.requests)
 }
 
-func startGitlab(t *testing.T, project, iid string, mr obj, changes []obj, versions []obj, discussions []any) *gitlab {
-	g := &gitlab{discussions: discussions}
-	base := "/api/v4/projects/" + url.PathEscape(project) + "/merge_requests/" + iid
-	created := 0
+func startGitlab(t *testing.T, project, iid string, mr obj, changes []obj, versions []obj, discussions []any) *fakeGitlab {
+	t.Helper()
+	g := &fakeGitlab{}
+	prefix := "/api/v4/projects/" + url.PathEscape(project) + "/merge_requests/" + iid
 	g.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var body obj
@@ -349,8 +270,8 @@ func startGitlab(t *testing.T, project, iid string, mr obj, changes []obj, versi
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		path := r.URL.EscapedPath()
-		g.requests = append(g.requests, request{r.Method, path, r.URL.RawQuery, r.Header.Get("PRIVATE-TOKEN"), body})
+		p := r.URL.EscapedPath()
+		g.requests = append(g.requests, glRequest{r.Method, p, body})
 		reply := func(status int, data any) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
@@ -362,39 +283,22 @@ func startGitlab(t *testing.T, project, iid string, mr obj, changes []obj, versi
 			reply(401, obj{"message": "401 Unauthorized"})
 			return
 		}
-		sub, ok := strings.CutPrefix(path, base)
+		sub, ok := strings.CutPrefix(p, prefix)
 		switch {
 		case !ok:
 			reply(404, obj{"message": "404 Not Found"})
-		case r.Method == "GET" && sub == "":
+		case r.Method == http.MethodGet && sub == "":
 			reply(200, mr)
-		case r.Method == "GET" && sub == "/changes":
+		case r.Method == http.MethodGet && sub == "/changes":
 			reply(200, obj{"changes": changes})
-		case r.Method == "GET" && sub == "/versions":
+		case r.Method == http.MethodGet && sub == "/versions":
 			reply(200, versions)
-		case r.Method == "GET" && sub == "/discussions":
+		case r.Method == http.MethodGet && sub == "/discussions":
 			if r.URL.Query().Get("page") == "1" {
-				reply(200, g.discussions)
+				reply(200, discussions)
 			} else {
 				reply(200, []any{})
 			}
-		case r.Method == "POST" && sub == "/discussions":
-			created++
-			kind, position := "DiscussionNote", body["position"]
-			if position != nil {
-				kind = "DiffNote"
-			}
-			reply(201, obj{"id": fmt.Sprintf("new-%d", created), "notes": []obj{{"id": created, "type": kind, "position": position}}})
-		case r.Method == "POST" && sub == "/notes":
-			// Заметка остаётся в MR: следующий прогон по той же подделке её прочитает.
-			id := 1000 + len(g.requests)
-			g.discussions = append(g.discussions, obj{"id": fmt.Sprintf("note-%d", id), "individual_note": true,
-				"notes": []obj{{"id": id, "body": body["body"], "author": obj{"username": "bot"}}}})
-			reply(201, obj{"id": id})
-		case r.Method == "PUT" && strings.HasPrefix(sub, "/discussions/"):
-			reply(200, obj{"resolved": true})
-		case r.Method == "DELETE" && strings.HasPrefix(sub, "/notes/"):
-			reply(204, nil)
 		default:
 			reply(404, obj{"message": "404 Not Found"})
 		}

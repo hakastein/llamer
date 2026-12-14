@@ -1,0 +1,525 @@
+package materials_test
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hakastein/llamer/internal/gitlab"
+	"github.com/hakastein/llamer/internal/materials"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	gl "gitlab.com/gitlab-org/api/client-go"
+)
+
+var sharedBranches = []string{"release", "main"}
+
+func isolateGit(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@localhost")
+	t.Setenv("GIT_COMMITTER_NAME", "test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@localhost")
+}
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v:\n%s", args, out)
+	return strings.TrimSpace(string(out))
+}
+
+func writeFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	full := filepath.Join(root, rel)
+	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+	require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+}
+
+func commit(t *testing.T, dir string, files map[string]string, message string) string {
+	t.Helper()
+	for p, content := range files {
+		writeFile(t, dir, p, content)
+	}
+	runGit(t, dir, "add", "-A")
+	runGit(t, dir, "commit", "-q", "-m", message)
+	return runGit(t, dir, "rev-parse", "HEAD")
+}
+
+func upstream(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	runGit(t, dir, "config", "uploadpack.allowFilter", "true")
+	commit(t, dir, map[string]string{"shared.php": "один\nдва\nтри\n", "core.php": "ядро\n"}, "начало")
+	runGit(t, dir, "branch", "release")
+	runGit(t, dir, "branch", "develop")
+	runGit(t, dir, "checkout", "-q", "release")
+	commit(t, dir, map[string]string{"release-only.php": "релиз\n"}, "в релизе")
+	runGit(t, dir, "checkout", "-q", "develop")
+	commit(t, dir, map[string]string{"develop-only.php": "разработка\n"}, "в develop")
+	runGit(t, dir, "checkout", "-q", "main")
+	commit(t, dir, map[string]string{"main-only.php": "main\n"}, "в main")
+	return dir
+}
+
+func branchFrom(t *testing.T, dir, name, from string) {
+	t.Helper()
+	runGit(t, dir, "checkout", "-q", "-b", name, from)
+}
+
+func mergeBranch(t *testing.T, dir, branch string) {
+	t.Helper()
+	runGit(t, dir, "merge", "-q", "--no-ff", "--no-edit", branch)
+}
+
+func mergeConflicted(t *testing.T, dir, branch string) {
+	t.Helper()
+	cmd := exec.Command("git", "merge", "-q", "--no-ff", "--no-edit", branch)
+	cmd.Dir = dir
+	_ = cmd.Run()
+}
+
+func cloneRepo(t *testing.T, dir, head string, shallow bool) string {
+	t.Helper()
+	path := t.TempDir()
+	args := []string{"clone", "-q", dir, path}
+	if shallow {
+		args = []string{"clone", "-q", "--depth", "1", "--no-single-branch", "file://" + dir, path}
+	}
+	runGit(t, dir, args...)
+	runGit(t, path, "checkout", "-q", "--detach", head)
+	return path
+}
+
+type fakeRequest struct {
+	kind         string
+	head         string
+	base         string
+	excludes     []string
+	explicitBase string
+	discussions  []*gl.Discussion
+	requestDiff  func(ctx context.Context, cwd string) (*materials.Diff, error)
+}
+
+func (r *fakeRequest) Kind() string         { return r.kind }
+func (r *fakeRequest) HeadSha() string      { return r.head }
+func (r *fakeRequest) BaseSha() string      { return r.base }
+func (r *fakeRequest) Excludes() []string   { return r.excludes }
+func (r *fakeRequest) ExplicitBase() string { return r.explicitBase }
+func (r *fakeRequest) Discussions() ([]*gl.Discussion, error) {
+	return r.discussions, nil
+}
+func (r *fakeRequest) RequestDiff(ctx context.Context, cwd string) (*materials.Diff, error) {
+	if r.requestDiff != nil {
+		return r.requestDiff(ctx, cwd)
+	}
+	return materials.OverRange(ctx, r.base, []string{r.base, r.head}, cwd)
+}
+
+func statusDiscussions(marks ...string) []*gl.Discussion {
+	out := make([]*gl.Discussion, 0, len(marks))
+	for _, mark := range marks {
+		out = append(out, &gl.Discussion{
+			ID:             "status-" + mark,
+			IndividualNote: true,
+			Notes: []*gl.Note{{
+				Body: gitlab.StatusMarker + "\nСтатус.\n\n<sub>ревизия</sub><!-- llamer-rev:" + mark + " -->",
+			}},
+		})
+	}
+	return out
+}
+
+func excludeRefs(target string) []string {
+	out := []string{"origin/" + target}
+	for _, b := range sharedBranches {
+		out = append(out, "origin/"+b)
+	}
+	return out
+}
+
+func planOverBranches(t *testing.T, dir, head, target string, shallow bool) (*materials.Scope, string) {
+	t.Helper()
+	ws := cloneRepo(t, dir, head, shallow)
+	base := runGit(t, dir, "merge-base", target, head)
+	req := &fakeRequest{
+		kind:     "revisions",
+		head:     head,
+		base:     base,
+		excludes: excludeRefs(target),
+		requestDiff: func(ctx context.Context, cwd string) (*materials.Diff, error) {
+			return materials.OverRange(ctx, base, []string{base, head}, cwd)
+		},
+	}
+	scope, err := materials.PlanReviewScope(context.Background(), req, ws, false)
+	require.NoError(t, err)
+	return scope, ws
+}
+
+func planSinceLast(t *testing.T, dir, head string, marks ...string) *materials.Scope {
+	t.Helper()
+	ws := cloneRepo(t, dir, head, false)
+	base := runGit(t, dir, "merge-base", "develop", head)
+	req := &fakeRequest{
+		kind:        "gitlab",
+		head:        head,
+		base:        base,
+		excludes:    excludeRefs("develop"),
+		discussions: statusDiscussions(marks...),
+	}
+	scope, err := materials.PlanReviewScope(context.Background(), req, ws, true)
+	require.NoError(t, err)
+	return scope
+}
+
+func baseRevs(bases []materials.Base) []string {
+	out := make([]string, len(bases))
+	for i, b := range bases {
+		out[i] = b.Rev
+	}
+	return out
+}
+
+func TestScopeReleaseIntoRelease(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	branchFrom(t, dir, "PROJ-10", "release")
+	head := commit(t, dir, map[string]string{"task.php": "задача\n"}, "задача")
+
+	scope, _ := planOverBranches(t, dir, head, "release", false)
+
+	assert.Equal(t, []string{"task.php"}, scope.Diff.Files)
+	assert.Empty(t, scope.Task.Excluded)
+	assert.Empty(t, scope.Task.Conflicted)
+	assert.Equal(t, "task", scope.Task.Kind)
+	assert.Equal(t, []string{"origin/release", "origin/main"}, baseRevs(scope.Task.Bases))
+}
+
+func TestScopeReleaseIntoDevelop(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	branchFrom(t, dir, "PROJ-10", "release")
+	head := commit(t, dir, map[string]string{"task.php": "задача\n"}, "задача")
+
+	scope, _ := planOverBranches(t, dir, head, "develop", false)
+
+	assert.Equal(t, []string{"task.php"}, scope.Diff.Files)
+	assert.Equal(t, []string{"release-only.php"}, scope.Task.Excluded)
+}
+
+func TestScopeMergedReleaseKeepsConflictResolution(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	branchFrom(t, dir, "PROJ-10", "release")
+	commit(t, dir, map[string]string{"task.php": "задача\n", "shared.php": "один\nдва задачи\nтри\n"}, "задача")
+	runGit(t, dir, "checkout", "-q", "release")
+	commit(t, dir, map[string]string{"release-two.php": "релиз 2\n", "shared.php": "один\nдва релиза\nтри\n"}, "ещё в релизе")
+	runGit(t, dir, "checkout", "-q", "PROJ-10")
+	mergeConflicted(t, dir, "release")
+	head := commit(t, dir, map[string]string{"shared.php": "один\nдва задачи и релиза\nтри\n"}, "Merge release into PROJ-10")
+
+	scope, _ := planOverBranches(t, dir, head, "develop", false)
+
+	assert.ElementsMatch(t, []string{"shared.php", "task.php"}, scope.Diff.Files)
+	assert.ElementsMatch(t, []string{"release-only.php", "release-two.php"}, scope.Task.Excluded)
+	added := scope.Diff.Added.Get("shared.php")
+	require.NotNil(t, added)
+	var addedTexts []string
+	for _, n := range added.Order {
+		addedTexts = append(addedTexts, added.ByNum[n].Text)
+	}
+	assert.Equal(t, []string{"два задачи и релиза"}, addedTexts)
+}
+
+func TestScopeCrossMergedSubtaskExcluded(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	branchFrom(t, dir, "PROJ-1", "release")
+	branchFrom(t, dir, "PROJ-2", "release")
+	commit(t, dir, map[string]string{"sub.php": "подзадача\n"}, "подзадача")
+	runGit(t, dir, "checkout", "-q", "PROJ-1")
+	mergeBranch(t, dir, "PROJ-2")
+	branchFrom(t, dir, "PROJ-3", "PROJ-1")
+	commit(t, dir, map[string]string{"task.php": "задача\n"}, "задача")
+	runGit(t, dir, "checkout", "-q", "release")
+	commit(t, dir, map[string]string{"release-two.php": "релиз 2\n"}, "ещё в релизе")
+	runGit(t, dir, "checkout", "-q", "PROJ-3")
+	mergeBranch(t, dir, "release")
+	head := runGit(t, dir, "rev-parse", "HEAD")
+	runGit(t, dir, "checkout", "-q", "PROJ-1")
+	mergeBranch(t, dir, "release")
+
+	scope, _ := planOverBranches(t, dir, head, "PROJ-1", false)
+
+	assert.Equal(t, []string{"task.php"}, scope.Diff.Files)
+}
+
+func TestScopeDevelopMergedIntoReleaseBranchStays(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	branchFrom(t, dir, "PROJ-10", "release")
+	commit(t, dir, map[string]string{"task.php": "задача\n"}, "задача")
+	mergeBranch(t, dir, "develop")
+	head := runGit(t, dir, "rev-parse", "HEAD")
+
+	scope, _ := planOverBranches(t, dir, head, "release", false)
+
+	assert.ElementsMatch(t, []string{"develop-only.php", "task.php"}, scope.Diff.Files)
+}
+
+func TestScopeConflictBetweenSharedBranches(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	runGit(t, dir, "checkout", "-q", "main")
+	commit(t, dir, map[string]string{"shared.php": "один\nдва из main\nтри\n"}, "в main")
+	runGit(t, dir, "checkout", "-q", "release")
+	commit(t, dir, map[string]string{"shared.php": "один\nдва релиза\nтри\n"}, "в релизе")
+	branchFrom(t, dir, "PROJ-10", "release")
+	commit(t, dir, map[string]string{"task.php": "задача\n"}, "задача")
+	mergeConflicted(t, dir, "main")
+	head := commit(t, dir, map[string]string{"shared.php": "один\nдва из main и релиза\nтри\n"}, "Merge main into PROJ-10")
+
+	scope, _ := planOverBranches(t, dir, head, "release", false)
+
+	assert.Equal(t, "mixed", scope.Task.Kind)
+	assert.Equal(t, []string{"shared.php"}, scope.Task.Conflicted)
+	assert.ElementsMatch(t, []string{"shared.php", "task.php"}, scope.Diff.Files)
+	assert.Equal(t, []string{"main-only.php"}, scope.Task.Excluded)
+	removed := scope.Diff.Removed.Get("shared.php")
+	require.NotNil(t, removed)
+	var removedTexts []string
+	for _, n := range removed.Order {
+		removedTexts = append(removedTexts, removed.ByNum[n].Text)
+	}
+	assert.Equal(t, []string{"два релиза"}, removedTexts)
+}
+
+func TestScopeNothingOwn(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	head := runGit(t, dir, "rev-parse", "release")
+
+	scope, _ := planOverBranches(t, dir, head, "develop", false)
+
+	assert.True(t, scope.NothingOwn)
+	assert.Empty(t, scope.Diff.Files)
+	assert.Equal(t, []string{"release-only.php"}, scope.Task.Excluded)
+}
+
+func TestScopeShallowCloneWithoutHistory(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	branchFrom(t, dir, "PROJ-10", "release")
+	head := commit(t, dir, map[string]string{"task.php": "задача\n"}, "задача")
+	ws := cloneRepo(t, dir, head, true)
+	base := runGit(t, dir, "merge-base", "develop", head)
+
+	req := &fakeRequest{
+		kind:     "gitlab",
+		head:     head,
+		base:     base,
+		excludes: excludeRefs("develop"),
+		requestDiff: func(context.Context, string) (*materials.Diff, error) {
+			return materials.FromText("", base, []string{"task.php"})
+		},
+	}
+
+	_, err := materials.PlanReviewScope(context.Background(), req, ws, false)
+	var scopeErr *materials.TaskChangesError
+	require.ErrorAs(t, err, &scopeErr)
+}
+
+func TestSinceLastMergedSharedAfterMarkExcluded(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	branchFrom(t, dir, "PROJ-10", "release")
+	mark := commit(t, dir, map[string]string{"task.php": "задача\n"}, "задача")
+	runGit(t, dir, "checkout", "-q", "release")
+	commit(t, dir, map[string]string{"release-late.php": "поздний релиз\n"}, "релиз ушёл вперёд")
+	runGit(t, dir, "checkout", "-q", "PROJ-10")
+	mergeBranch(t, dir, "release")
+	head := commit(t, dir, map[string]string{"task-2.php": "правка после прогона\n"}, "после прогона")
+
+	scope := planSinceLast(t, dir, head, mark)
+
+	assert.Equal(t, []string{"task-2.php"}, scope.Diff.Files)
+	assert.Equal(t, mark, scope.Task.Since)
+	assert.Equal(t, []string{"origin/develop", "origin/release", "origin/main", "прошлый прогон"}, baseRevs(scope.Task.Bases))
+}
+
+func TestSinceLastLaterOfTwoMarks(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	branchFrom(t, dir, "PROJ-10", "release")
+	early := commit(t, dir, map[string]string{"task.php": "задача\n"}, "первый прогон")
+	late := commit(t, dir, map[string]string{"task-2.php": "правка\n"}, "второй прогон")
+	head := commit(t, dir, map[string]string{"task-3.php": "после прогонов\n"}, "после прогонов")
+
+	for _, marks := range [][]string{{late, early}, {early, late}} {
+		scope := planSinceLast(t, dir, head, marks...)
+		assert.Equal(t, late, scope.Task.Since)
+		assert.Equal(t, late, scope.Task.BaseSha)
+		assert.Equal(t, []string{"task-3.php"}, scope.Diff.Files)
+	}
+}
+
+func TestSinceLastMarkAtRequestBase(t *testing.T) {
+	isolateGit(t)
+	dir := upstream(t)
+	branchFrom(t, dir, "PROJ-10", "release")
+	head := commit(t, dir, map[string]string{"task.php": "задача\n"}, "задача")
+	base := runGit(t, dir, "merge-base", "develop", head)
+
+	scope := planSinceLast(t, dir, head, base)
+
+	assert.Empty(t, scope.Task.Since)
+	assert.Equal(t, []string{"task.php"}, scope.Diff.Files)
+	assert.Equal(t, []string{"origin/develop", "origin/release", "origin/main"}, baseRevs(scope.Task.Bases))
+}
+
+func TestSinceLastMarkStates(t *testing.T) {
+	isolateGit(t)
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	base := commit(t, dir, map[string]string{"base.php": "base\n"}, "base")
+	branchFrom(t, dir, "feat", "main")
+	mid := commit(t, dir, map[string]string{"a.php": "a\n"}, "a")
+	head := commit(t, dir, map[string]string{"b.php": "b\n"}, "b")
+	// Коммит в main вне истории ветки feat.
+	runGit(t, dir, "checkout", "-q", "main")
+	outside := commit(t, dir, map[string]string{"other.php": "o\n"}, "other")
+	runGit(t, dir, "checkout", "-q", "feat")
+
+	runCase := func(discussions []*gl.Discussion) *materials.Scope {
+		req := &fakeRequest{
+			kind:        "gitlab",
+			head:        head,
+			base:        base,
+			excludes:    []string{base},
+			discussions: discussions,
+		}
+		scope, err := materials.PlanReviewScope(context.Background(), req, dir, true)
+		require.NoError(t, err)
+		return scope
+	}
+
+	// Метка в истории.
+	s := runCase(statusDiscussions(mid))
+	assert.Equal(t, mid, s.Task.Since)
+	assert.Equal(t, mid, s.Task.BaseSha)
+	assert.Equal(t, []string{"b.php"}, s.Diff.Files)
+
+	// Метка вне истории головы — разбирается весь реквест.
+	s = runCase(statusDiscussions(outside))
+	assert.Empty(t, s.Task.Since)
+	assert.Equal(t, base, s.Task.BaseSha)
+	assert.ElementsMatch(t, []string{"a.php", "b.php"}, s.Diff.Files)
+
+	// Метка в обычном треде, а не в заметке-статусе — игнорируется.
+	s = runCase([]*gl.Discussion{{
+		ID:    "thread-1",
+		Notes: []*gl.Note{{Body: "Замечание <!-- llamer-rev:" + mid + " -->"}},
+	}})
+	assert.Empty(t, s.Task.Since)
+	assert.Equal(t, base, s.Task.BaseSha)
+
+	// Метка на самой голове — новых изменений нет.
+	s = runCase(statusDiscussions(head))
+	assert.True(t, s.NothingOwn)
+	assert.Equal(t, head, s.Task.Since)
+	assert.Equal(t, head, s.Task.BaseSha)
+}
+
+func TestCommentsBySyntax(t *testing.T) {
+	isolateGit(t)
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	base := commit(t, dir, map[string]string{"init.txt": "init\n"}, "init")
+	head := commit(t, dir, map[string]string{
+		"scripts/ci/Readme.md": "# scripts/ci\n<!-- note -->\n",
+		"scripts/ci/run.sh":    "# run\nmake\n",
+		"src/A.php":            "#[Route]\n# note\n// note\nreturn 1;\n",
+		"db/m.sql":             "-- note\nSELECT 1;\n",
+	}, "add files")
+
+	diff, err := materials.OverRange(context.Background(), base, []string{base, head}, dir)
+	require.NoError(t, err)
+
+	got := diff.AddedCommentLines()
+	files := make([]string, len(got))
+	byFile := make(map[string][]int, len(got))
+	for i, c := range got {
+		files[i] = c.File
+		byFile[c.File] = c.Numbers
+	}
+	slices.Sort(files)
+	assert.Equal(t, []string{"db/m.sql", "scripts/ci/run.sh", "src/A.php"}, files)
+	assert.Equal(t, []int{2, 3}, byFile["src/A.php"])
+
+	ctxText := materials.CommentsContext(diff, dir)
+	assert.Contains(t, ctxText, "src/A.php\nL2+\t# note\nL3+\t// note\n")
+	assert.NotContains(t, ctxText, "L1+\t#[Route]")
+}
+
+func TestHunkEndingWithBlankContext(t *testing.T) {
+	isolateGit(t)
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	base := commit(t, dir, map[string]string{"zz.txt": "x\n\n"}, "base")
+	head := commit(t, dir, map[string]string{"zz.txt": "y\n\n"}, "edit")
+
+	req := &fakeRequest{
+		kind:         "revisions",
+		head:         head,
+		base:         base,
+		explicitBase: base,
+	}
+	scope, err := materials.PlanReviewScope(context.Background(), req, dir, false)
+	require.NoError(t, err)
+	require.False(t, scope.NothingOwn)
+
+	saved := map[string]string{}
+	m, err := materials.Gather(context.Background(), req, dir, scope, "", func(name, text string) (string, error) {
+		saved[name] = text
+		return filepath.Join(dir, name+".diff"), nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"zz.txt"}, m.Diff.Files)
+	assert.True(t, m.TaskAnchors.HasLine("zz.txt", 1, false))
+}
+
+func TestMatchesAnyMask(t *testing.T) {
+	t.Parallel()
+	files := []string{"src/Fresh.php"}
+	cases := []struct {
+		name  string
+		masks []string
+		want  bool
+	}{
+		{"deep", []string{"src/**"}, true},
+		{"php", []string{"**/*.php"}, true},
+		{"vue", []string{"**/*.vue"}, false},
+		{"fresh", []string{"**/*Fresh.php"}, true},
+		{"repo", []string{"**/*Repository.php"}, false},
+		{"all", []string{"**"}, true},
+		{"none", nil, true},
+		{"negated", []string{"src/**", "!src/*.php"}, false},
+		{"only-neg", []string{"!docs/**"}, true},
+		{"star", []string{"src/*.php"}, true},
+		{"star-deep", []string{"*.php"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, materials.MatchesAnyMask(c.masks, files))
+		})
+	}
+}
