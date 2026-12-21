@@ -556,6 +556,7 @@ func TestVersionAndDriverOnlyConfig(t *testing.T) {
 	match(t, prompts["assess"], `- stage:assessing-review-scope`, "assess")
 	match(t, prompts["logic"], `- stage:reviewing-business-logic`, "logic")
 	match(t, prompts["quality"], `- stage:reviewing-code-quality`, "quality")
+	match(t, prompts["comments"], `- stage:reviewing-code-comments`, "comments")
 	match(t, prompts["skeptic"], `- stage:refuting-review-findings`, "skeptic")
 	match(t, prompts["skeptic"], `written by different stages: the business-logic reviewer, the code-quality reviewer, the comments reviewer and the test reviewer\.`, "skeptic")
 	entries, _ := os.ReadDir(filepath.Join(r.str("artifacts"), "stage-plugin", "skills"))
@@ -563,7 +564,7 @@ func TestVersionAndDriverOnlyConfig(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	sameList(t, names, []string{"assessing-review-scope", "refuting-review-findings", "reviewing-business-logic", "reviewing-code-quality"}, "скиллы прогона")
+	sameList(t, names, []string{"assessing-review-scope", "refuting-review-findings", "reviewing-business-logic", "reviewing-code-comments", "reviewing-code-quality", "reviewing-unit-tests"}, "скиллы прогона")
 }
 
 func TestHarnessHelpOnlyOnRequest(t *testing.T) {
@@ -598,6 +599,7 @@ func TestStageTemplates(t *testing.T) {
 	match(t, prompts["comments"], "<added_comments>\ntests/OrderTest\\.php\nL3\\+\t// Проверяет сумму заказа\\.\nL4\tfunction testTotal\\(\\) \\{\\}", "comments")
 	match(t, prompts["tests"], `^You are a Senior Test Engineer`, "tests")
 	match(t, prompts["tests"], `Files:\n\n- tests/OrderTest\.php\n\n`, "тестам — только файлы под их маски")
+	match(t, prompts["tests"], `- stage:reviewing-unit-tests`, "tests")
 	match(t, prompts["docs"], `^Документация\.\n\nFindings outside this task are not yours`, "docs")
 	// Сводку пишут бизнес-логика и свой этап; остальные разбирающие — без неё.
 	for _, l := range r.launches {
