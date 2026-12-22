@@ -614,7 +614,9 @@ func TestMinimalConfigSkillsInUse(t *testing.T) {
 		"assessing-review-scope",
 		"refuting-review-findings",
 		"reviewing-business-logic",
+		"reviewing-code-comments",
 		"reviewing-code-quality",
+		"reviewing-unit-tests",
 	}, cfg.SkillsInUse())
 }
 

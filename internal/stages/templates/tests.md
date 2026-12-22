@@ -22,8 +22,9 @@ Files:
 ## What to Check
 
 In a finding, `--file` and `--line`/`--line-end` are the lines of the case
-itself, `--text` says what the case fails to catch and what to do with it,
-and `--related` is the production line the case is about.
+itself, `--text` says what the case fails to catch, or which harmless edit
+breaks it, and what to do with it, and `--related` is the production line the
+case is about.
 
 ## What Reaches the Author
 
@@ -43,6 +44,7 @@ digraph tests {
     "Is the production code it covers in front of you?" [shape=diamond];
     "Ask the navigation tools" [shape=box];
     "Would the case pass with the defect in place?" [shape=diamond];
+    "Would an edit that keeps the behaviour break the case?" [shape=diamond];
     "Record the finding" [shape=box];
     "Cases left?" [shape=diamond];
     "Done" [shape=doublecircle];
@@ -53,7 +55,9 @@ digraph tests {
     "Is the production code it covers in front of you?" -> "Would the case pass with the defect in place?" [label="yes"];
     "Ask the navigation tools" -> "Would the case pass with the defect in place?";
     "Would the case pass with the defect in place?" -> "Record the finding" [label="yes"];
-    "Would the case pass with the defect in place?" -> "Cases left?" [label="no"];
+    "Would the case pass with the defect in place?" -> "Would an edit that keeps the behaviour break the case?" [label="no"];
+    "Would an edit that keeps the behaviour break the case?" -> "Record the finding" [label="yes"];
+    "Would an edit that keeps the behaviour break the case?" -> "Cases left?" [label="no"];
     "Record the finding" -> "Cases left?";
     "Cases left?" -> "Take the next case" [label="yes"];
     "Cases left?" -> "Done" [label="no"];

@@ -45,15 +45,14 @@ type builtin struct {
 
 // Встроенные этапы идут всегда. Задание каждого — в его шаблоне; `title`
 // встроенного разбирающего этапа — то, как его называют дедупликация и скептик.
-// Скиллы — встроенные в бинарник; методу тестов и комментариев своего скилла
-// нет, его дают конфигом. `paths` — маски по умолчанию.
+// Скиллы — встроенные в бинарник. `paths` — маски по умолчанию.
 var builtins = []builtin{
 	{key: "assess", skills: []string{"assessing-review-scope"}, level: 1},
 	{key: "threads", level: 1},
 	{key: "logic", skills: []string{"reviewing-business-logic"}, level: Assessed, title: "the business-logic reviewer"},
 	{key: "quality", skills: []string{"reviewing-code-quality"}, level: 2, title: "the code-quality reviewer"},
-	{key: "comments", level: 1, title: "the comments reviewer"},
-	{key: "tests", level: 1, title: "the test reviewer", paths: []string{"**/tests/**"}},
+	{key: "comments", skills: []string{"reviewing-code-comments"}, level: 1, title: "the comments reviewer"},
+	{key: "tests", skills: []string{"reviewing-unit-tests"}, level: 1, title: "the test reviewer", paths: []string{"**/tests/**"}},
 	{key: "dedupe", level: 1},
 	{key: "skeptic", skills: []string{"refuting-review-findings"}, level: Assessed},
 }
