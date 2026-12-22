@@ -13,7 +13,8 @@ import (
 
 // Brief — задание этапа: JSON-файл, путь до него приходит переменной окружения.
 // Siblings — экземпляры того же этапа на других драйверах: их находок этап не
-// видит. RelatedRequired — требовать ли у находки `--related`.
+// видит. RelatedRequired — требовать ли у находки `--related`. Scale — верх
+// шкалы уровней, из которой оценщик берёт глубину разбора.
 type Brief struct {
 	Stage           string             `json:"stage"`
 	Driver          string             `json:"driver,omitempty"`
@@ -25,6 +26,7 @@ type Brief struct {
 	Revs            []string           `json:"revs"`
 	RelatedRequired bool               `json:"relatedRequired"`
 	Commands        []string           `json:"commands"`
+	Scale           int                `json:"scale"`
 	Threads         []materials.Thread `json:"threads,omitempty"`
 }
 

@@ -1,4 +1,4 @@
-// Package config — конфиг проекта `.llamer.json` v2 и личный `.llamer.local.json`.
+// Package config — конфиг проекта `.llamer.json` v3 и личный `.llamer.local.json`.
 package config
 
 import (
@@ -17,6 +17,9 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	jsonpatch "github.com/evanphx/json-patch/v5"
+	"github.com/hakastein/smith/drivers"
+	"github.com/hakastein/smith/prices"
+	"github.com/hakastein/smith/router"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
@@ -25,8 +28,6 @@ const (
 	File = ".llamer.json"
 	// LocalFile — личный конфиг рядом с конфигом проекта: накладывается на него, в репозиторий не идёт.
 	LocalFile = ".llamer.local.json"
-	// LevelCount — уровней глубины пять: оценщик выбирает номер, этап идёт моделью этого уровня на лестнице своего драйвера.
-	LevelCount = 5
 	// Assessed — уровень этапа «глубина от оценщика».
 	Assessed = 0
 )
@@ -68,38 +69,50 @@ func builtinOf(key string) *builtin {
 // IsBuiltin — этап встроенный.
 func IsBuiltin(key string) bool { return builtinOf(key) != nil }
 
-// Level — модель и усилие одного уровня лестницы драйвера.
+// Level — модель и усилие одного уровня лестницы профиля.
 type Level struct {
 	Model  string `json:"model"`
 	Effort string `json:"effort"`
 }
 
-// Driver — настройки драйвера.
-type Driver struct {
-	Bin    string
-	Env    [][2]string
-	Levels []Level
+// defaultLevels — лестницы профилей по типу драйвера, пока `drivers.<имя>.levels` их не заменил.
+var defaultLevels = map[string][]Level{
+	"claude": {
+		{Model: "claude-sonnet-5-5", Effort: "medium"},
+		{Model: "claude-sonnet-5-5", Effort: "high"},
+		{Model: "claude-opus-5-5", Effort: "low"},
+		{Model: "claude-opus-5-5", Effort: "medium"},
+		{Model: "claude-opus-5-5", Effort: "high"},
+	},
+	"codex": {
+		{Model: "gpt-6.2-sol", Effort: "medium"},
+		{Model: "gpt-6.2-sol", Effort: "high"},
+		{Model: "gpt-6.2-sol", Effort: "xhigh"},
+		{Model: "gpt-6.2-sol", Effort: "max"},
+		{Model: "gpt-6.2-sol", Effort: "ultra"},
+	},
+	"antigravity": {
+		{Model: "gemini-4-neon", Effort: "medium"},
+		{Model: "gemini-4-neon", Effort: "high"},
+		{Model: "gemini-4-neon", Effort: "xhigh"},
+		{Model: "gemini-4-carbon", Effort: "medium"},
+		{Model: "gemini-4-carbon", Effort: "high"},
+	},
 }
 
-// Drivers — встроенные драйверы и их умолчания.
-var Drivers = []string{"claude", "codex"}
+// loginVars — переменные входа драйвера по его типу: незаданная `${VAR}` в них
+// даёт пробел профиля `config-env`, а не молчаливое отбрасывание переменной.
+var loginVars = map[string][]string{
+	"claude":      {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"},
+	"codex":       {"CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"},
+	"antigravity": {"HOME"},
+}
 
-// Defaults — умолчания драйверов: лестница своя у каждого, номер уровня один.
-var Defaults = map[string]Driver{
-	"claude": {Bin: "claude", Levels: []Level{
-		{"claude-sonnet-5-5", "medium"},
-		{"claude-sonnet-5-5", "high"},
-		{"claude-opus-5-5", "low"},
-		{"claude-opus-5-5", "medium"},
-		{"claude-opus-5-5", "high"},
-	}},
-	"codex": {Bin: "codex", Levels: []Level{
-		{"gpt-6.1-sol", "medium"},
-		{"gpt-6.1-sol", "high"},
-		{"gpt-6.1-sol", "xhigh"},
-		{"gpt-6.1-sol", "max"},
-		{"gpt-6.1-sol", "ultra"},
-	}},
+// pathVars — переменные каталога входа драйвера по его типу: в них раскрываются `~` и относительный путь от конфига.
+var pathVars = map[string][]string{
+	"claude":      {"CLAUDE_CONFIG_DIR"},
+	"codex":       {"CODEX_HOME"},
+	"antigravity": {"HOME"},
 }
 
 // Skills — скиллы этапа: always — метод, onDemand — по выбору агента.
@@ -110,15 +123,15 @@ type Prompt struct{ Protocol, Plan string }
 
 // Stage — этап конфига.
 type Stage struct {
-	Key     string
-	Title   string // у служебных этапов пусто
-	Task    string // у встроенных пусто
-	Drivers []string
-	Skills  Skills
-	Paths   []string
-	Level   int // номер или Assessed
-	Allow   []string
-	Prompt  Prompt
+	Key    string
+	Title  string // у служебных этапов пусто
+	Task   string // у встроенных пусто
+	Driver string // имя маршрута в Graph
+	Skills Skills
+	Paths  []string
+	Level  int // номер или Assessed
+	Allow  []string
+	Prompt Prompt
 }
 
 // Config — проверенный конфиг прогона.
@@ -126,8 +139,20 @@ type Config struct {
 	Source     string
 	SkillPaths []string
 	Allow      []string
-	Drivers    map[string]Driver
-	Stages     []*Stage // встроенные первыми, свои — в порядке конфига
+	Driver     string // маршрут по умолчанию
+	Graph      *router.Graph
+	// Prices — адрес http(s) или путь справочника цен LiteLLM.
+	Prices string
+	Levels map[string][]Level // лестница уровней каждого листового профиля: уровень N — элемент N-1
+	Stages []*Stage           // встроенные первыми, свои — в порядке конфига
+	// Scale — шкала оценщика, уровни от 1 до Scale: самая короткая лестница среди
+	// листьев маршрутов этапов с уровнем от оценщика, чтобы любой вердикт лёг на каждую.
+	// Ступени выше шкалы на более длинной лестнице этап берёт только явным `level`.
+	Scale int
+
+	nodes     []router.Node
+	leafTypes map[string]string
+	factories router.Factories
 }
 
 // Stage — этап по ключу.
@@ -138,6 +163,46 @@ func (c *Config) Stage(key string) *Stage {
 		}
 	}
 	return nil
+}
+
+// Routes — маршруты в работе (корень и этапы), без повторов, для проверки готовности.
+func (c *Config) Routes() []string {
+	var out []string
+	if c.Driver != "" {
+		out = append(out, c.Driver)
+	}
+	for _, s := range c.Stages {
+		if !slices.Contains(out, s.Driver) {
+			out = append(out, s.Driver)
+		}
+	}
+	return out
+}
+
+// NeedsPrices — есть ли среди достижимых листьев маршрутов в работе профили, которым нужен справочник цен.
+func (c *Config) NeedsPrices() bool {
+	for _, route := range c.Routes() {
+		for _, leaf := range c.Graph.Leaves(route) {
+			if c.leafTypes[leaf] != "claude" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// WithPrices — граф конфига со справочником цен в настройках всех листьев.
+func (c *Config) WithPrices(catalog prices.Catalog) (*router.Graph, error) {
+	if catalog == nil {
+		return c.Graph, nil
+	}
+	nodes := slices.Clone(c.nodes)
+	for i := range nodes {
+		if _, isLeaf := c.leafTypes[nodes[i].Name]; isLeaf {
+			nodes[i].Settings.Prices = catalog
+		}
+	}
+	return router.Compile(nodes, c.factories)
 }
 
 // Error — конфиг не годится; текст читает человек.
@@ -152,45 +217,56 @@ func (e *Error) Error() string { return e.Message }
 //go:embed schema.json
 var schemaText []byte
 
-var schema = func() *jsonschema.Schema {
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaText))
+var schema = mustCompile("schema.json", schemaText)
+
+// mustCompile — встроенная схема под постоянным адресом: относительное имя
+// библиотека считает от текущего каталога и с не-ASCII в его пути не находит добавленную схему.
+func mustCompile(name string, text []byte) *jsonschema.Schema {
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(text))
 	if err != nil {
 		panic(err)
 	}
 	c := jsonschema.NewCompiler()
-	if err := c.AddResource("schema.json", doc); err != nil {
+	url := "file:///llamer/" + name
+	if err := c.AddResource(url, doc); err != nil {
 		panic(err)
 	}
-	return c.MustCompile("schema.json")
-}()
+	return c.MustCompile(url)
+}
 
 // Проверенный схемой конфиг: nil — ключа нет.
 type (
 	rawConfig struct {
-		SkillPaths []string              `json:"skillPaths"`
-		Allow      []string              `json:"allow"`
-		Prompt     *rawPrompt            `json:"prompt"`
-		Driver     string                `json:"driver"`
-		Drivers    map[string]*rawDriver `json:"drivers"`
-		Stages     map[string]*rawStage  `json:"stages"`
+		SkillPaths []string                  `json:"skillPaths"`
+		Allow      []string                  `json:"allow"`
+		Prompt     *rawPrompt                `json:"prompt"`
+		Driver     string                    `json:"driver"`
+		Drivers    map[string]*rawDriverNode `json:"drivers"`
+		Prices     string                    `json:"prices"`
+		Stages     map[string]*rawStage      `json:"stages"`
 	}
 	rawPrompt struct {
 		Protocol *string `json:"protocol"`
 		Plan     *string `json:"plan"`
 	}
-	rawDriver struct {
-		Bin    string            `json:"bin"`
-		Env    map[string]string `json:"env"`
-		Levels []Level           `json:"levels"`
+	rawDriverNode struct {
+		Type         string            `json:"type"`
+		Bin          string            `json:"bin"`
+		Env          map[string]string `json:"env"`
+		Levels       []Level           `json:"levels"`
+		MinRemaining float64           `json:"minRemaining"`
+		Candidates   []string          `json:"candidates"`
+		Scope        string            `json:"scope"`
+		Require      string            `json:"require"`
 	}
 	rawStage struct {
-		Task    string     `json:"task"`
-		Drivers []string   `json:"drivers"`
-		Skills  *rawSkills `json:"skills"`
-		Level   any        `json:"level"` // «assessed» или номер
-		Paths   *[]string  `json:"paths"`
-		Allow   []string   `json:"allow"`
-		Prompt  *rawPrompt `json:"prompt"`
+		Task   string     `json:"task"`
+		Driver string     `json:"driver"`
+		Skills *rawSkills `json:"skills"`
+		Level  any        `json:"level"` // «assessed» или номер
+		Paths  *[]string  `json:"paths"`
+		Allow  []string   `json:"allow"`
+		Prompt *rawPrompt `json:"prompt"`
 	}
 	rawSkills struct {
 		Always   []string `json:"always"`
@@ -200,6 +276,27 @@ type (
 
 type reader struct{ file string }
 
+// caught — ошибка конфига, брошенная reader.fail, становится возвращённой.
+func caught(err *error) {
+	if p := recover(); p != nil {
+		e, ok := p.(*Error)
+		if !ok {
+			panic(p)
+		}
+		*err = e
+	}
+}
+
+// validate — нарушения схемы бросаются ошибкой конфига; иная ошибка проверки возвращается как есть.
+func (r reader) validate(s *jsonschema.Schema, doc any) error {
+	err := s.Validate(doc)
+	var invalid *jsonschema.ValidationError
+	if errors.As(err, &invalid) {
+		r.fail("", strings.Join(schemaError(invalid), "; "))
+	}
+	return err
+}
+
 func (r reader) fail(path, message string) {
 	if path != "" {
 		path += ": "
@@ -207,8 +304,8 @@ func (r reader) fail(path, message string) {
 	panic(&Error{r.file + ": " + path + message})
 }
 
-// `${VAR}` и `~` раскрываются: каталог скиллов у CI и у разработчика разный,
-// а конфиг один на репозиторий. `${VAR}` — и в значениях drivers.<имя>.env.
+// `${VAR}` и `~` раскрываются: каталог скиллов и каталоги входа у CI и у
+// разработчика разные, а конфиг один на репозиторий.
 var varRef = regexp.MustCompile(`\$\{(\w+)\}`)
 
 func (r reader) expandVars(raw string, env map[string]string, path string) string {
@@ -224,12 +321,11 @@ func (r reader) expandVars(raw string, env map[string]string, path string) strin
 
 var tilde = regexp.MustCompile(`^~(/|$)`)
 
-func (r reader) expandPath(raw string, env map[string]string, base, path string) string {
-	expanded := r.expandVars(raw, env, path)
+func (r reader) resolvePath(expanded string, env map[string]string, base, path string) string {
 	if tilde.MatchString(expanded) {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			r.fail(path, err.Error())
+		home := env["HOME"]
+		if home == "" {
+			r.fail(path, "переменная HOME не задана")
 		}
 		expanded = home + expanded[1:]
 	}
@@ -239,31 +335,77 @@ func (r reader) expandPath(raw string, env map[string]string, base, path string)
 	return filepath.Join(base, expanded)
 }
 
-func (r reader) driver(name string, raw *rawDriver, env map[string]string) Driver {
-	d := Defaults[name]
-	if raw == nil {
-		return d
+func (r reader) expandPath(raw string, env map[string]string, base, path string) string {
+	return r.resolvePath(r.expandVars(raw, env, path), env, base, path)
+}
+
+func isCompositeType(typ string) bool {
+	return typ == router.Fallback || typ == router.Balance || typ == router.Parallel
+}
+
+func (r reader) driverNode(name string, raw *rawDriverNode, factories router.Factories, env map[string]string, base string) router.Node {
+	path := "drivers." + name
+	if !stageName.MatchString(name) {
+		r.fail(path, "имя узла не подходит под "+stageName.String())
 	}
+	if isCompositeType(raw.Type) {
+		return router.Node{
+			Name:       name,
+			Type:       raw.Type,
+			Candidates: slices.Clone(raw.Candidates),
+			Scope:      router.Scope(raw.Scope),
+			Require:    router.Require(raw.Require),
+		}
+	}
+	factory, ok := factories[raw.Type]
+	if !ok {
+		r.fail(path+".type", "неизвестный драйвер «"+raw.Type+"»")
+	}
+	settings := factory.Defaults
+	settings.Env = slices.Clone(settings.Env)
+	var gaps []drivers.Gap
+	login := loginVars[raw.Type]
+	paths := pathVars[raw.Type]
 	for _, key := range slices.Sorted(maps.Keys(raw.Env)) {
 		text := raw.Env[key]
-		// Пробрасываем, только если есть: DOCKER_HOST и подобные заданы в CI, а локально нет.
-		missing := false
+		var missing []string
 		for _, m := range varRef.FindAllStringSubmatch(text, -1) {
-			if _, ok := env[m[1]]; !ok {
-				missing = true
+			if _, ok := env[m[1]]; !ok && !slices.Contains(missing, m[1]) {
+				missing = append(missing, m[1])
 			}
 		}
-		if !missing {
-			d.Env = append(slices.Clone(d.Env), [2]string{key, r.expandVars(text, env, "drivers."+name+".env."+key)})
+		if len(missing) > 0 {
+			if slices.Contains(login, key) {
+				gaps = append(gaps, drivers.Gap{
+					ID:      "config-env",
+					Message: fmt.Sprintf("переменная входа %s требует не заданную %s", key, strings.Join(missing, ", ")),
+				})
+			}
+			continue
 		}
+		val := r.expandVars(text, env, path+".env."+key)
+		if slices.Contains(paths, key) {
+			if tilde.MatchString(val) && env["HOME"] == "" {
+				gaps = append(gaps, drivers.Gap{
+					ID:      "config-env",
+					Message: fmt.Sprintf("переменная входа %s использует ~, но HOME не задан", key),
+				})
+				continue
+			}
+			val = r.resolvePath(val, env, base, path+".env."+key)
+		}
+		settings.Env = append(settings.Env, [2]string{key, val})
 	}
 	if raw.Bin != "" {
-		d.Bin = raw.Bin
+		settings.Bin = raw.Bin
 	}
-	if raw.Levels != nil {
-		d.Levels = raw.Levels
+	return router.Node{
+		Name:         name,
+		Type:         raw.Type,
+		Settings:     settings,
+		MinRemaining: raw.MinRemaining,
+		Gaps:         gaps,
 	}
-	return d
 }
 
 // prompt — строки задания, которые знает проект, а не движок: `protocol`
@@ -283,11 +425,11 @@ func prompt(raw *rawPrompt, base Prompt) Prompt {
 // Этап конфига поверх встроенного: встроенному добавляются скиллы, задаются
 // уровень, `allow` и `prompt`, разбирающему — ещё маски; свой этап несёт задачу
 // и маски путей. Встроенные скиллы этапа идут в always: убрать их конфигом нельзя.
-// stageName — имя своего этапа. Не в схеме: jsonschema v6.0.3 ставит ошибке
-// propertyNames место последнего проверенного ключа корня, а не `stages`.
+// stageName — имя своего этапа и узла `drivers`. Не в схеме: jsonschema v6.0.3
+// ставит ошибке propertyNames место последнего проверенного ключа корня, а не родителя.
 var stageName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-func (r reader) stage(key string, raw *rawStage, base Prompt, driver string) *Stage {
+func (r reader) stage(key string, raw *rawStage, base Prompt, defaultDriver string, graph *router.Graph, levels map[string][]Level) *Stage {
 	path := "stages." + key
 	if !stageName.MatchString(key) {
 		r.fail(path, "имя этапа не подходит под "+stageName.String())
@@ -295,14 +437,24 @@ func (r reader) stage(key string, raw *rawStage, base Prompt, driver string) *St
 	if raw == nil {
 		raw = &rawStage{}
 	}
-	s := &Stage{Key: key, Title: "the " + key + " stage", Task: raw.Task, Drivers: raw.Drivers, Paths: []string{},
+	driver := raw.Driver
+	if driver == "" {
+		driver = defaultDriver
+	}
+	leaves := graph.Leaves(driver)
+	if len(leaves) == 0 {
+		r.fail(path+".driver", "драйвер «"+driver+"» не объявлен в drivers")
+	}
+	if slices.Contains(ServiceStages, key) {
+		if _, _, ok := graph.Branches(driver); ok {
+			if raw.Driver == "" {
+				r.fail(path+".driver", "служебный этап не может идти на parallel-маршруте «"+driver+"» из корневого driver — задай этапу свой driver")
+			}
+			r.fail(path+".driver", "служебный этап не может идти на parallel-маршруте «"+driver+"»")
+		}
+	}
+	s := &Stage{Key: key, Title: "the " + key + " stage", Task: raw.Task, Driver: driver, Paths: []string{},
 		Level: Assessed, Allow: raw.Allow, Prompt: prompt(raw.Prompt, base)}
-	if s.Drivers == nil {
-		s.Drivers = []string{driver}
-	}
-	if slices.Contains(ServiceStages, key) && len(s.Drivers) > 1 {
-		r.fail(path+".drivers", key+" — служебный этап, он идёт одним экземпляром: ровно один драйвер")
-	}
 	if s.Allow == nil {
 		s.Allow = []string{}
 	}
@@ -313,11 +465,24 @@ func (r reader) stage(key string, raw *rawStage, base Prompt, driver string) *St
 			s.Paths = b.paths
 		}
 	}
+	top := len(levels[leaves[0]])
+	for _, leaf := range leaves[1:] {
+		top = min(top, len(levels[leaf]))
+	}
 	switch level := raw.Level.(type) {
 	case float64:
 		s.Level = int(level)
+		if s.Level < 1 || s.Level > top {
+			r.fail(path+".level", levelChoices(key, top))
+		}
 	case string:
+		if level != "assessed" || !assessable(key) {
+			r.fail(path+".level", levelChoices(key, top))
+		}
 		s.Level = Assessed
+	}
+	if s.Level > top {
+		r.fail(path+".level", fmt.Sprintf("встроенный уровень %d выше лестницы драйвера: %s", s.Level, levelChoices(key, top)))
 	}
 	if raw.Paths != nil {
 		s.Paths = *raw.Paths
@@ -349,11 +514,49 @@ func (r reader) stage(key string, raw *rawStage, base Prompt, driver string) *St
 	return s
 }
 
+// assessable — этап может идти на уровне оценщика: оценка и треды идут до вердикта.
+func assessable(key string) bool { return key != "assess" && key != "threads" }
+
+// levelChoices — допустимые уровни этапа: номера до верха самой короткой лестницы листьев его маршрута.
+func levelChoices(key string, top int) string {
+	numbers := "1"
+	if top > 1 {
+		numbers = fmt.Sprintf("1–%d", top)
+	}
+	if assessable(key) {
+		return "одно из assessed, " + numbers
+	}
+	return "одно из " + numbers
+}
+
+// scale — шкала оценщика: самая короткая лестница среди листьев маршрутов этапов на
+// его уровне; нет таких этапов — среди листьев маршрутов всех этапов.
+func scale(stages []*Stage, graph *router.Graph, levels map[string][]Level) int {
+	shortest := func(assessedOnly bool) int {
+		top := 0
+		for _, s := range stages {
+			if assessedOnly && s.Level != Assessed {
+				continue
+			}
+			for _, leaf := range graph.Leaves(s.Driver) {
+				if top == 0 || len(levels[leaf]) < top {
+					top = len(levels[leaf])
+				}
+			}
+		}
+		return top
+	}
+	if top := shortest(true); top > 0 {
+		return top
+	}
+	return shortest(false)
+}
+
 // typeNames — типы JSON так, как их называет текст ошибки.
 var typeNames = map[string]string{"object": "объектом", "array": "списком", "string": "строкой", "integer": "целым числом",
 	"number": "числом", "boolean": "true или false", "null": "null"}
 
-// schemaError — нарушения схемы через «; »: место в записи `stages.docs.drivers[0]` и что не так.
+// schemaError — нарушения схемы через «; »: место в записи `stages.docs.driver` и что не так.
 // Тексты библиотеки английские и говорят на языке схемы, а читает их тот, кто правит конфиг.
 func schemaError(e *jsonschema.ValidationError) []string {
 	var at strings.Builder
@@ -398,6 +601,10 @@ func schemaError(e *jsonschema.ValidationError) []string {
 		message = fmt.Sprintf("в списке не больше %d", k.Want)
 	case *kind.UniqueItems:
 		message = fmt.Sprintf("элементы %d и %d повторяются", k.Duplicates[0], k.Duplicates[1])
+	case *kind.Minimum:
+		message = fmt.Sprintf("не меньше %v", k.Want)
+	case *kind.Maximum:
+		message = fmt.Sprintf("не больше %v", k.Want)
 	case *kind.Pattern:
 		message = "«" + k.Got + "» не подходит"
 		if k.Want == `\S` {
@@ -419,36 +626,54 @@ func schemaError(e *jsonschema.ValidationError) []string {
 // Parse — конфиг проекта. Каждый ключ проверяется до прогона: незнакомое
 // останавливает его, а не выключает молча то, что человек думал включить.
 // order — ключи `stages` в порядке файла: свои этапы идут в нём.
-func Parse(data []byte, order []string, file string, env map[string]string, source string) (config *Config, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			e, ok := p.(*Error)
-			if !ok {
-				panic(p)
-			}
-			err = e
-		}
-	}()
+func Parse(data []byte, order []string, file string, factories router.Factories, env map[string]string, source string) (config *Config, err error) {
+	defer caught(&err)
 	r := reader{source}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
 		return nil, &Error{fmt.Sprintf("%s: не читается как JSON (%s)", source, err)}
 	}
-	if err := schema.Validate(doc); err != nil {
-		var invalid *jsonschema.ValidationError
-		if !errors.As(err, &invalid) {
-			return nil, err
-		}
-		r.fail("", strings.Join(schemaError(invalid), "; "))
+	if err := r.validate(schema, doc); err != nil {
+		return nil, err
 	}
 	var raw rawConfig
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
-	drivers := map[string]Driver{}
-	for _, name := range Drivers {
-		drivers[name] = r.driver(name, raw.Drivers[name], env)
+	if _, ok := raw.Drivers[raw.Driver]; !ok {
+		r.fail("driver", "драйвер «"+raw.Driver+"» не объявлен в drivers")
 	}
+	for _, key := range slices.Sorted(maps.Keys(raw.Stages)) {
+		st := raw.Stages[key]
+		if st != nil && st.Driver != "" {
+			if _, ok := raw.Drivers[st.Driver]; !ok {
+				r.fail("stages."+key+".driver", "драйвер «"+st.Driver+"» не объявлен в drivers")
+			}
+		}
+	}
+
+	dir := filepath.Dir(file)
+	names := slices.Sorted(maps.Keys(raw.Drivers))
+	nodes := make([]router.Node, 0, len(names))
+	levels := map[string][]Level{}
+	leafTypes := map[string]string{}
+	for _, name := range names {
+		rawNode := raw.Drivers[name]
+		node := r.driverNode(name, rawNode, factories, env, dir)
+		nodes = append(nodes, node)
+		if !isCompositeType(rawNode.Type) {
+			leafTypes[name] = rawNode.Type
+			levels[name] = defaultLevels[rawNode.Type]
+			if rawNode.Levels != nil {
+				levels[name] = rawNode.Levels
+			}
+		}
+	}
+	graph, err := router.Compile(nodes, factories)
+	if err != nil {
+		r.fail("drivers", err.Error())
+	}
+
 	base := prompt(raw.Prompt, Prompt{})
 	var keys []string
 	for _, b := range builtins {
@@ -462,16 +687,36 @@ func Parse(data []byte, order []string, file string, env map[string]string, sour
 	}
 	var stages []*Stage
 	for _, key := range keys {
-		stages = append(stages, r.stage(key, raw.Stages[key], base, raw.Driver))
+		stages = append(stages, r.stage(key, raw.Stages[key], base, raw.Driver, graph, levels))
 	}
 	skillPaths := make([]string, len(raw.SkillPaths))
 	for i, p := range raw.SkillPaths {
-		skillPaths[i] = r.expandPath(p, env, filepath.Dir(file), fmt.Sprintf("skillPaths[%d]", i))
+		skillPaths[i] = r.expandPath(p, env, dir, fmt.Sprintf("skillPaths[%d]", i))
 	}
 	if raw.Allow == nil {
 		raw.Allow = []string{}
 	}
-	return &Config{Source: source, SkillPaths: skillPaths, Allow: raw.Allow, Drivers: drivers, Stages: stages}, nil
+	priceSource := prices.LiteLLM
+	if raw.Prices != "" {
+		priceSource = r.expandVars(raw.Prices, env, "prices")
+		if !strings.HasPrefix(priceSource, "https://") && !strings.HasPrefix(priceSource, "http://") {
+			priceSource = r.expandPath(raw.Prices, env, dir, "prices")
+		}
+	}
+	return &Config{
+		Source:     source,
+		SkillPaths: skillPaths,
+		Allow:      raw.Allow,
+		Driver:     raw.Driver,
+		Graph:      graph,
+		Prices:     priceSource,
+		Levels:     levels,
+		Stages:     stages,
+		Scale:      scale(stages, graph, levels),
+		nodes:      nodes,
+		leafTypes:  leafTypes,
+		factories:  maps.Clone(factories),
+	}, nil
 }
 
 // stageOrder — ключи объекта `stages` в порядке текста: карта JSON его теряет.
@@ -513,9 +758,38 @@ func readJSON(file string) ([]byte, error) {
 	return data, nil
 }
 
-// Load — конфиг проекта с наложенным `.llamer.local.json` (JSON Merge Patch,
-// RFC 7396) из того же каталога; проверяется итог.
-func Load(file string, env map[string]string) (*Config, error) {
+// mergeLocal накладывает patch на data по JSON Merge Patch (RFC 7396), но узел
+// `drivers.<имя>` с ключом `type` в patch заменяет прежний узел целиком.
+func mergeLocal(data, patch []byte) ([]byte, error) {
+	var baseObj, patchObj map[string]any
+	if json.Unmarshal(data, &baseObj) == nil && json.Unmarshal(patch, &patchObj) == nil {
+		baseDrivers, baseOK := baseObj["drivers"].(map[string]any)
+		patchDrivers, patchOK := patchObj["drivers"].(map[string]any)
+		if baseOK && patchOK {
+			replaced := false
+			for name, val := range patchDrivers {
+				if node, ok := val.(map[string]any); ok {
+					if _, hasType := node["type"]; hasType {
+						if _, exists := baseDrivers[name]; exists {
+							delete(baseDrivers, name)
+							replaced = true
+						}
+					}
+				}
+			}
+			if replaced {
+				var err error
+				if data, err = json.Marshal(baseObj); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return jsonpatch.MergePatch(data, patch)
+}
+
+// Load — конфиг проекта с наложенным `.llamer.local.json` из того же каталога; проверяется итог.
+func Load(file string, factories router.Factories, env map[string]string) (*Config, error) {
 	if _, err := os.Stat(file); err != nil {
 		return nil, &Error{"конфиг " + file + " не найден — положи " + File + " в корень проекта или передай --config"}
 	}
@@ -525,17 +799,17 @@ func Load(file string, env map[string]string) (*Config, error) {
 		return nil, err
 	}
 	if _, err := os.Stat(local); err != nil {
-		return Parse(data, stageOrder(data), file, env, file)
+		return Parse(data, stageOrder(data), file, factories, env, file)
 	}
 	patch, err := readJSON(local)
 	if err != nil {
 		return nil, err
 	}
-	merged, err := jsonpatch.MergePatch(data, patch)
+	merged, err := mergeLocal(data, patch)
 	if err != nil {
 		return nil, &Error{fmt.Sprintf("%s + %s: не накладывается (%s)", file, local, err)}
 	}
-	return Parse(merged, append(stageOrder(data), stageOrder(patch)...), file, env, file+" + "+local)
+	return Parse(merged, append(stageOrder(data), stageOrder(patch)...), file, factories, env, file+" + "+local)
 }
 
 // AnalysisStages — разбирающие этапы: все, кроме служебных, встроенные первыми.
@@ -549,17 +823,12 @@ func (c *Config) AnalysisStages() []*Stage {
 	return out
 }
 
-// DriversInUse — драйверы всех этапов конфига.
-func (c *Config) DriversInUse() []string {
-	var out []string
-	for _, s := range c.Stages {
-		for _, d := range s.Drivers {
-			if !slices.Contains(out, d) {
-				out = append(out, d)
-			}
-		}
+// InstanceName — имя экземпляра этапа: `<ключ>·<ветка>` на parallel-маршруте, иначе ключ этапа.
+func (c *Config) InstanceName(stage *Stage, branch string) string {
+	if _, _, ok := c.Graph.Branches(stage.Driver); ok {
+		return stage.Key + "·" + branch
 	}
-	return out
+	return stage.Key
 }
 
 // SkillsInUse — скиллы всех этапов конфига, обоих списков.
@@ -573,12 +842,4 @@ func (c *Config) SkillsInUse() []string {
 		}
 	}
 	return out
-}
-
-// InstanceName — имя экземпляра этапа: этап на нескольких драйверах идёт экземпляром на каждый, `logic·codex`.
-func InstanceName(stage *Stage, driver string) string {
-	if len(stage.Drivers) > 1 {
-		return stage.Key + "·" + driver
-	}
-	return stage.Key
 }

@@ -1,6 +1,4 @@
-// Package artifacts — файловая раскладка одного прогона: журналы этапов,
-// задания, промпты, сырые потоки, стоимость и отчёт — под одним каталогом со
-// штампом времени.
+// Package artifacts — каталог прогона: промпты, потоки событий, сессии и тексты.
 package artifacts
 
 import (
@@ -8,20 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/hakastein/llamer/internal/agent"
-	"github.com/hakastein/llamer/internal/domain"
-	"github.com/hakastein/llamer/internal/harness"
 	"github.com/hakastein/llamer/internal/logx"
-	"github.com/hakastein/llamer/internal/redact"
+	"github.com/hakastein/smith/agent"
+	"github.com/hakastein/smith/redact"
 )
 
 const Dir = ".llamer"
@@ -34,9 +28,7 @@ func StageSlug(name string) string {
 
 // Run — каталог артефактов прогона.
 type Run struct {
-	Path       string
-	journalDir string
-	briefsDir  string
+	Path string
 }
 
 // Open — каталог прогона `<дата>_<время>`, занятое имя — с суффиксом `-2`,
@@ -64,62 +56,86 @@ func Open(root string, startedAt time.Time) (*Run, error) {
 		}
 		path = filepath.Join(base, fmt.Sprintf("%s-%d", stamp, n))
 	}
-	r := &Run{Path: path, journalDir: filepath.Join(path, "journal"), briefsDir: filepath.Join(path, "briefs")}
-	for _, dir := range []string{r.journalDir, r.briefsDir} {
-		if err := os.MkdirAll(dir, 0o777); err != nil {
-			return nil, err
-		}
-	}
+	r := &Run{Path: path}
 	return r, nil
 }
 
-func (r *Run) OpenJournal(name string) *domain.Journal { return domain.OpenJournal(r.journalDir, name) }
-
-type stream struct {
-	mu     sync.Mutex
+// lineFile — файл строк потока этапа. Сбой записи прогон не роняет: разбор и
+// публикация от потока не зависят, — о нём один раз говорит лог.
+type lineFile struct {
 	file   *os.File
 	failed bool
-	name   string
+	stage  string
+	what   string
 }
 
-func (s *stream) fail(err error) {
-	if !s.failed {
-		s.failed = true
-		logx.Logf("[%s] сырой поток этапа не пишется (%s) — в артефакты не ляжет", s.name, err)
+func openLines(path, stage, what string) *lineFile {
+	f := &lineFile{stage: stage, what: what}
+	file, err := os.Create(path)
+	if err != nil {
+		f.fail(err)
+		return f
+	}
+	f.file = file
+	return f
+}
+
+func (f *lineFile) fail(err error) {
+	if !f.failed {
+		f.failed = true
+		logx.Logf("[%s] %s этапа не пишется (%s) — в артефакты не ляжет", f.stage, f.what, err)
 	}
 }
 
-func (s *stream) Write(line []byte) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.file == nil {
+func (f *lineFile) write(line string) {
+	if f.file == nil {
 		return
 	}
-	if _, err := s.file.WriteString(redact.Secrets(string(line)) + "\n"); err != nil {
-		s.fail(err)
+	if _, err := f.file.WriteString(redact.Secrets(line) + "\n"); err != nil {
+		f.fail(err)
 	}
+}
+
+func (f *lineFile) close() {
+	if f.file != nil {
+		f.file.Close()
+		f.file = nil
+	}
+}
+
+// stream — поток этапа: события llamer в `<этап>.jsonl`, вывод процесса как есть — в `<этап>.raw.jsonl`.
+type stream struct {
+	mu          sync.Mutex
+	events, raw *lineFile
+}
+
+func (s *stream) Write(e *agent.Event) {
+	data, err := json.Marshal(e)
+	if err != nil {
+		panic(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events.write(string(data))
+}
+
+func (s *stream) Raw(line []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.raw.write(string(line))
 }
 
 func (s *stream) End() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.file != nil {
-		s.file.Close()
-		s.file = nil
-	}
+	s.events.close()
+	s.raw.close()
 }
 
-// OpenStream — сырой поток этапа. Сбой записи потока прогон не роняет:
-// разбор и публикация от него не зависят.
+// OpenStream — поток этапа в артефактах.
 func (r *Run) OpenStream(stageName string) agent.Stream {
-	s := &stream{name: stageName}
-	f, err := os.Create(filepath.Join(r.Path, StageSlug(stageName)+".jsonl"))
-	if err != nil {
-		s.fail(err)
-		return s
-	}
-	s.file = f
-	return s
+	base := filepath.Join(r.Path, StageSlug(stageName))
+	return &stream{events: openLines(base+".jsonl", stageName, "поток"), raw: openLines(base+".raw.jsonl", stageName, "сырой вывод")}
 }
 
 func (r *Run) SavePrompt(stageName, text string) string {
@@ -135,15 +151,6 @@ func (r *Run) SessionDir(stageName string) string {
 	return filepath.Join(r.Path, "sessions", StageSlug(stageName))
 }
 
-func (r *Run) SaveBrief(stageKey string, brief *harness.Brief) (string, error) {
-	data, err := json.MarshalIndent(brief, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(r.briefsDir, stageKey+".json")
-	return path, os.WriteFile(path, append(data, '\n'), 0o666)
-}
-
 func (r *Run) SaveDiff(name, text string) (string, error) {
 	path := filepath.Join(r.Path, name+".diff")
 	return path, os.WriteFile(path, []byte(text), 0o666)
@@ -152,53 +159,4 @@ func (r *Run) SaveDiff(name, text string) (string, error) {
 func (r *Run) SaveText(name, text string) (string, error) {
 	path := filepath.Join(r.Path, name)
 	return path, os.WriteFile(path, []byte(redact.Secrets(text)), 0o666)
-}
-
-// RedactJournals — журналы пишет харнесс в окружении этапа, где секретов
-// llamer нет, — и вымарать их там нечем. Вымарываются после прогона; сбой —
-// ошибка прогона: невымаранный журнал иначе молча остался бы в артефактах.
-func (r *Run) RedactJournals() error {
-	entries, err := os.ReadDir(r.journalDir)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		path := filepath.Join(r.journalDir, e.Name())
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if redacted := redact.Secrets(string(data)); redacted != string(data) {
-			if err := os.WriteFile(path, []byte(redacted), 0o666); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (r *Run) ReportCost(records []*agent.Record, elapsedMs int64) {
-	if len(records) == 0 {
-		return
-	}
-	for _, line := range strings.Split(agent.FormatCostTable(records, elapsedMs), "\n") {
-		logx.Log(line)
-	}
-	limits := agent.DriverLimits(records)
-	for _, driver := range slices.Sorted(maps.Keys(limits)) {
-		logx.Log(agent.FormatLimits(driver, limits[driver]))
-	}
-	path := filepath.Join(r.Path, "cost.json")
-	if err := agent.WriteCostJSON(path, records); err != nil {
-		panic(err)
-	}
-	logx.Log("стоимость по этапам: " + path)
-	for _, rec := range records {
-		if rec.Resume != "" {
-			logx.Logf("продолжить сессию «%s» вопросом: %s '<вопрос>'", rec.Name, rec.Resume)
-		}
-	}
 }

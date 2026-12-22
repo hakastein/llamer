@@ -3,19 +3,22 @@ package stages
 import (
 	"sync"
 
-	"github.com/hakastein/llamer/internal/agent"
 	"github.com/hakastein/llamer/internal/domain"
 	"github.com/hakastein/llamer/internal/logx"
+	"github.com/hakastein/smith/cost"
+	"github.com/hakastein/smith/router"
 )
 
 // Outcome — итог прогона этапов: единственное, что пересекает границу pipeline → cli.
 type Outcome struct {
 	Journal    *domain.State
 	Assessment *domain.Assessment
-	// Failure — последний срыв волны оценки, для сообщения о неудаче.
-	Failure *domain.StageFailed
+	// Failure — запись сорвавшегося оценщика, для сообщения о неудаче; nil — оценщик не срывался.
+	Failure *cost.Stage
 	// Records — записи отработавших этапов: стоимость, токены, длительность.
-	Records []*agent.Record
+	Records []*cost.Stage
+	// Done — ключи этапов, считающихся выполненными (для parallel с require: all — все ветки OK).
+	Done map[string]bool
 }
 
 func (o *Outcome) OK() bool { return o.Assessment != nil }
@@ -35,15 +38,25 @@ func Run(tk *Toolkit) (*Outcome, error) {
 	// Без вердикта оценщика глубина разбора неизвестна — дальше не идём.
 	assessment := assess.State().Assessment
 	if assessment == nil {
-		return &Outcome{Journal: fold(opening), Failure: assess.State().Failure(), Records: records(opening)}, nil
+		var failure *cost.Stage
+		if recs := assess.Records(); len(recs) > 0 {
+			if last := recs[len(recs)-1]; !last.OK {
+				failure = last
+			}
+		}
+		return &Outcome{Journal: fold(opening), Failure: failure, Records: records(opening), Done: done(opening, tk.Config.Graph)}, nil
 	}
 	logx.Logf("оценка: %s, риск %s, уровень %d", assessment.Nature, assessment.Risk, assessment.Level)
 
 	level := assessment.Level
 	var review []*Stage
 	for _, settings := range tk.Config.AnalysisStages() {
-		for _, d := range settings.Drivers {
-			review = append(review, NewAnalysis(tk, settings, d))
+		if branches, _, ok := tk.Config.Graph.Branches(settings.Driver); ok {
+			for _, branch := range branches {
+				review = append(review, NewAnalysis(tk, settings, branch))
+			}
+		} else {
+			review = append(review, NewAnalysis(tk, settings, settings.Driver))
 		}
 	}
 	leader := review[0]
@@ -67,7 +80,7 @@ func Run(tk *Toolkit) (*Outcome, error) {
 		return nil, err
 	}
 	all := append(prior, dedupe, skeptic)
-	return &Outcome{Journal: fold(all), Assessment: assessment, Records: records(all)}, nil
+	return &Outcome{Journal: fold(all), Assessment: assessment, Records: records(all), Done: done(all, tk.Config.Graph)}, nil
 }
 
 // runWave — волна этапов, ведущий первым. Общую часть пакета ведущий пишет в
@@ -112,11 +125,34 @@ func fold(stages []*Stage) *domain.State {
 }
 
 // records — не поднимавшийся этап записи не оставляет.
-func records(stages []*Stage) []*agent.Record {
-	out := []*agent.Record{}
+func records(stages []*Stage) []*cost.Stage {
+	out := []*cost.Stage{}
 	for _, s := range stages {
-		if r := s.Record(); r != nil {
-			out = append(out, r)
+		out = append(out, s.Records()...)
+	}
+	return out
+}
+
+func done(stages []*Stage, graph *router.Graph) map[string]bool {
+	total := map[string]int{}
+	okCount := map[string]int{}
+	routeOf := map[string]string{}
+	for _, s := range stages {
+		k := s.settings.Key
+		total[k]++
+		routeOf[k] = s.settings.Driver
+		if recs := s.Records(); len(recs) > 0 && recs[len(recs)-1].OK {
+			okCount[k]++
+		}
+	}
+	out := map[string]bool{}
+	for k, n := range total {
+		if _, req, ok := graph.Branches(routeOf[k]); ok && req == router.RequireAll {
+			if okCount[k] == n {
+				out[k] = true
+			}
+		} else if okCount[k] > 0 {
+			out[k] = true
 		}
 	}
 	return out

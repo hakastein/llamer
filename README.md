@@ -14,7 +14,7 @@ LLaMer ничего не знает о конкретном проекте и с
 
 - Linux или macOS (Windows — через WSL).
 - git 2.38 или новее (нужен `git merge-tree --write-tree`).
-- `claude` или `codex` с выполненным входом.
+- `claude`, `codex` или `agy` (Antigravity CLI) с выполненным входом.
 
 Репозиторий готовят заранее: нужна полная история коммитов (неглубокий клон дополняется
 командой `git fetch --unshallow --filter=tree:0`), исключаемые ревизии и целевая ветка MR в
@@ -107,8 +107,7 @@ llamer --mr https://gitlab.example.com/group/project/-/merge_requests/123 --publ
 - Подходящей метки нет или она совпадает с базой MR — разбирается весь MR.
 - Новых изменений после метки нет — этапы не запускаются. С `--publish gitlab` в MR ничего
   не пишется и статус прошлого прогона остаётся в силе; без него выходит результат без находок.
-- Этап сорвался, остановился командой `stop` или находка не опубликовалась — статус
-  публикуется без метки, и следующий `--since-last` считает от последней полной метки.
+- Этап сорвался (кроме сорванной или неготовой ветки `parallel` с `require: "any"`, когда другая ветка отработала), остановился командой `stop` или находка не опубликовалась — статус публикуется без метки, и следующий `--since-last` считает от последней полной метки.
 
 ### Коды выхода
 
@@ -116,8 +115,8 @@ Stdout содержит только YAML: результат или, с `--pref
 
 | Код | Когда |
 |---|---|
-| `0` | Прогон дошёл до результата. |
-| `1` | Ошибка аргументов, конфига, входа или проблема из preflight: прогон не начинался, stdout пуст, причина в stderr. Прогон сорвался (`ok: false`). В результате есть недостача (`gaps`). |
+| `0` | Прогон дошёл до результата без недостачи (в том числе с `notices`, например при срыве или неготовности одной из веток `parallel` с `require: "any"`). |
+| `1` | Ошибка аргументов, конфига, входа или проблема из preflight: прогон не начинался, stdout пуст, причина в stderr. Прогон сорвался (`ok: false`). В результате есть недостача (`gaps`) — в том числе срыв любой ветки `parallel` с `require: "all"` или срыв всех веток при `require: "any"`. |
 | `130`, `143` | Прогон прерван SIGINT или SIGTERM. |
 
 При прерывании LLaMer останавливает этапы вместе с их процессами и удаляет временные файлы:
@@ -128,7 +127,7 @@ Stdout содержит только YAML: результат или, с `--pref
 Прогон идёт фиксированными шагами:
 
 1. **Оценка.** Этап `assess` определяет характер изменения, риск и глубину ревью — уровень
-   от 1 до 5. Без его вердикта прогон останавливается. С `--mr` одновременно идёт этап
+   по [шкале оценщика](#драйверы). Без его вердикта прогон останавливается. С `--mr` одновременно идёт этап
    `threads`: он сверяет открытые треды прошлых прогонов с текущим кодом и закрывает те,
    проблема которых снята.
 2. **Ревью.** Параллельно идут встроенные этапы `logic`, `quality`, `comments`, `tests` и
@@ -140,11 +139,13 @@ Stdout содержит только YAML: результат или, с `--pref
    пересматривает её важность в любую сторону.
 5. **Публикация** в GitLab или в YAML и `report.md`.
 
-Этап можно запустить на нескольких драйверах сразу. Тогда на каждый драйвер идёт отдельный
-экземпляр с общим заданием; в логе, отчёте и журнале он называется `<этап>·<драйвер>`,
-например `logic·codex`. Экземпляры не видят находок друг друга, повторы между ними убирает
-дедупликация. Если экземпляр сорвался, а этап отработал на другом драйвере, прогон не
-проваливается: сорванный экземпляр попадает в `notices`.
+Этап запускается через маршрут из `drivers`: конкретный профиль, композит `fallback`/`balance`
+или `parallel` (только для разбирающих этапов). На `parallel`-маршруте этап идёт независимыми
+экземплярами `<этап>·<ветка>` параллельно — по одному на каждого кандидата, со своими `siblings`
+и вложенными пулами `balance`/`fallback` внутри ветки. При `rate_limit` роутер переключает попытку
+на следующий доступный профиль, пересобирает задание под его тип и лестницу и начинает с чистого
+журнала; частичный журнал сорванной попытки переносится в `journal-attempts/`, а её расход остаётся
+в статистике прогона.
 
 На шагах с несколькими этапами первым стартует один, остальные — когда модель начала ему
 отвечать.
@@ -233,31 +234,74 @@ Stdout содержит только YAML: результат или, с `--pref
 
 `.llamer.local.json` рядом с конфигом хранит настройки одного человека и в репозиторий не
 коммитится. Он накладывается на конфиг по JSON Merge Patch (RFC 7396): объекты сливаются по
-ключам, массивы и значения заменяются целиком, `null` удаляет ключ. Проверяется результат
-наложения.
+ключам, массивы и значения заменяются целиком, `null` удаляет ключ. Узел `drivers.<имя>`, в котором
+указан ключ `type`, заменяет прежний узел целиком (без наследования старых полей); без `type`
+накладывается по RFC 7396. Проверяется результат наложения.
 
-Все этапы на `claude`, `logic` дешевле:
+Замена одиночного профиля `main` на пул из двух учёток без правки `stages`:
 
 ```json
-{ "driver": "claude", "stages": { "logic": { "drivers": null, "level": 2 } } }
+{
+  "drivers": {
+    "claude-1": { "type": "claude", "env": { "CLAUDE_CONFIG_DIR": "~/.claude-1" } },
+    "claude-2": { "type": "claude", "env": { "CLAUDE_CONFIG_DIR": "~/.claude-2" } },
+    "main": { "type": "balance", "candidates": ["claude-1", "claude-2"] }
+  },
+  "stages": { "logic": { "level": 2 } }
+}
 ```
-
-`null` убирает у `logic` собственный список драйверов, и этап идёт на корневом `driver`.
-Уровень `2` вместо `"assessed"` выбирает более дешёвую модель.
 
 ### Ключи конфига
 
 | Ключ | Описание | По умолчанию |
 |---|---|---|
-| `version` | Версия схемы, сейчас `2`. | обязателен |
-| `driver` | Драйвер всех этапов: `claude` или `codex`. Этап меняет его своим `drivers`. | обязателен |
-| `skillPaths` | Каталоги скиллов; скилл — подкаталог с `SKILL.md`. Пути считаются от каталога конфига, `~` и `${VAR}` раскрываются, незаданная переменная — ошибка. Один скилл в двух каталогах — ошибка. Скилл с именем встроенного ошибкой не считается: этап получает встроенный. | `[]` |
+| `version` | Версия схемы: `3`. | обязателен |
+| `driver` | Имя маршрута из `drivers` для всех этапов ревью. Этап меняет его своим `driver`. | обязателен |
+| `drivers` | Граф именованных профилей и маршрутов: листья (`claude`, `codex`, `antigravity`) и композиты (`fallback`, `balance`, `parallel`). Имя узла — `[a-z][a-z0-9-]*`. | обязателен |
+| `skillPaths` | Каталоги скиллов; скилл — подкаталог с `SKILL.md`. Пути считаются от каталога конфига, `~` (по `HOME` окружения) и `${VAR}` раскрываются, незаданная переменная — ошибка. Один скилл в двух каталогах — ошибка. Скилл с именем встроенного ошибкой не считается: этап получает встроенный. | `[]` |
 | `allow` | Команды, разрешённые всем этапам: префиксы из слов без метасимволов оболочки (`"rg"`, `"git log"`). Команды `review` разрешены всегда. | `[]` |
 | `prompt` | Строки задания, известные проекту. `protocol` дописывается в раздел «How This Run Works» после строк о поиске, `plan` заменяет план по умолчанию в разделе «Your Plan». Так проект сообщает этапам о навигации по коду, которую он поднял и разрешил в `allow`. | `{}` |
-| `drivers.<имя>.bin` | Бинарь драйвера. | `claude`, `codex` |
-| `drivers.<имя>.env` | Переменные окружения этапов этого драйвера. `${VAR}` в значениях раскрывается из окружения LLaMer; переменная, в значении которой есть незаданная `${VAR}`, в этап не передаётся. | `{}` |
-| `drivers.<имя>.levels` | Лестница драйвера: ровно пять уровней `{ "model", "effort" }`. Этап идёт моделью своего уровня. | см. [Драйверы](#драйверы) |
+| `prices` | Справочник цен моделей в формате [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json): адрес `http(s)` или путь от каталога конфига. LLaMer читает его в начале прогона, если среди достижимых листьев есть `codex` или `antigravity`; если справочник не загрузился, их цена — `$?`. | справочник LiteLLM на GitHub |
 | `stages` | Этапы: ключ — имя, значение — настройка встроенного этапа или свой этап. | `{}` |
+
+### Узлы `drivers`
+
+Каждый используемый профиль или маршрут объявляется в `drivers` с явным `type`:
+
+**Листовой профиль** (`type`: `"claude"`, `"codex"` или `"antigravity"`):
+
+| Ключ | Описание | По умолчанию |
+|---|---|---|
+| `type` | Тип драйвера: `claude`, `codex` или `antigravity`. Определяет стиль задания и лестницу по умолчанию. | обязателен |
+| `bin` | Бинарь драйвера. | `claude`, `codex`, `agy` |
+| `env` | Переменные окружения профиля. `${VAR}` раскрывается из окружения LLaMer. В каталогах входа (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `HOME` у `antigravity`) дополнительно раскрываются `~` и относительный путь от каталога конфига. Незаданная `${VAR}` в переменной входа помечает профиль неготовым (пробел `config-env`), в прочих переменных — переменная отбрасывается. | `{}` |
+| `levels` | Лестница профиля: уровни `{ "model", "effort" }`, от одного. | по типу, см. [Драйверы](#драйверы) |
+| `minRemaining` | Жёсткий порог остатка квоты в процентах (`0..100`): ниже него профиль не выбирается. | `0` |
+
+**Композитный маршрут** (`type`: `"fallback"` или `"balance"`):
+
+| Ключ | Описание | По умолчанию |
+|---|---|---|
+| `type` | `fallback` — первый доступный кандидат по порядку; `balance` — доступный лист с наибольшим остатком квоты (кандидатами `balance` могут быть только листья). | обязателен |
+| `candidates` | Список имён узлов из `drivers`, от одного, без повторов и циклов. | обязателен |
+| `scope` | `run` — закрепляет выбранный кандидат до исчерпания; `stage` — пересчитывает выбор на каждый этап. | `"run"` |
+
+**Параллельный маршрут** (`type`: `"parallel"`):
+
+| Ключ | Описание | По умолчанию |
+|---|---|---|
+| `type` | `parallel` — запускает разбирающий этап независимыми экземплярами `<этап>·<ветка>`, по одному на каждого кандидата. Допускается только корнем маршрута (не может быть кандидатом другого узла) и запрещён на служебных этапах (`assess`, `threads`, `dedupe`, `skeptic`), в том числе через корневой `driver`. | обязателен |
+| `candidates` | Список имён веток из `drivers` (листья, `balance` или `fallback`), от одного, без повторов. | обязателен |
+| `require` | `any` — этап засчитан, если готова и отработала хотя бы одна ветка (сорванные и неготовые ветки уходят в `notices`, код `0`, метка `llamer-rev` ставится); `all` — preflight требует готовности всех веток, а срыв любой ветки попадает в `gaps` (код `1`, без метки `llamer-rev`). | `"any"` |
+
+Внутри каждой ветки `parallel` работают пулы `balance`/`fallback` и failover при `rate_limit`:
+имя экземпляра `<этап>·<ветка>` не меняется при переключении профиля, а повторные попытки
+идут под именами `<этап>·<ветка>-2`, `<этап>·<ветка>-3` и т. д.
+
+Если часть кандидатов `fallback`, `balance` или `parallel` с `require: "any"` не готова (например,
+не задана переменная входа CI-учётки), но готов хотя бы один кандидат, preflight проходит с
+предупреждением в stderr; в прогоне неготовая ветка `parallel` драйвер не запускает и попадает в
+`notices`. Для `parallel` с `require: "all"` неготовая ветка проваливает preflight.
 
 ### Встроенные этапы
 
@@ -294,46 +338,82 @@ Stdout содержит только YAML: результат или, с `--pref
 | Ключ | Описание | По умолчанию |
 |---|---|---|
 | `task` | Задача этапа: кто он, что проверить, куда ставить находку. Первый абзац задания. Обязателен для своего этапа, у встроенного — ошибка. | — |
-| `drivers` | Список драйверов вместо корневого `driver`, без повторов. На каждый драйвер идёт свой экземпляр, уровень берётся на лестнице каждого. У `assess`, `threads`, `dedupe`, `skeptic` — ровно один драйвер. | `[driver]` |
+| `driver` | Имя маршрута из `drivers` вместо корневого `driver`. На служебных этапах (`assess`, `threads`, `dedupe`, `skeptic`) маршрут `parallel` запрещён. | корневой `driver` |
 | `skills` | `{ "always": [...], "onDemand": [...] }`. `always` задание велит загрузить до начала работы. `onDemand` доступны этапу, но в задании не названы: драйвер сам видит их `description` и берёт подходящие. У встроенного этапа добавляются к скиллам метода. Один скилл в обоих списках — ошибка. | `{}` |
-| `level` | `"assessed"` — уровень от оценщика, или число 1–5. У `assess` и `threads` только число: они идут до вердикта. | встроенный — свой, свой этап — `"assessed"` |
+| `level` | `"assessed"` — уровень от оценщика, или номер ступени — до верха самой короткой лестницы листьев маршрута этапа. У `assess` и `threads` только номер: они идут до вердикта. | встроенный — свой, свой этап — `"assessed"` |
 | `allow` | Команды сверх общего `allow` только для этого этапа. | `[]` |
 | `prompt` | Как общий `prompt`, только для этого этапа; перекрывает общий по ключам. | общий `prompt` |
 | `paths` | Маски файлов (`src/**`, `**/*.php`): этап разбирает только их и без них не запускается. Маска с `!` исключает, как в `.gitignore`: файл подходит, если подходит хотя бы под одну маску без `!` и ни под одну с `!`. Без масок без `!` подходят все файлы. Встроенным этапам — только `logic`, `quality`, `comments`, `tests`. | см. [Встроенные этапы](#встроенные-этапы), свой — все файлы |
 
 ### Пример
 
+Две учётки Claude в `balance` (с резервом `minRemaining` на личной учётке), две учётки Codex в
+`balance`, `fallback` между пулами для обычных этапов и `parallel` с `require: "all"` для `logic`:
+
 ```json
 {
-  "version": 2,
-  "driver": "claude",
-  "skillPaths": ["${AGENT_TOOLS}/plugins/review/skills", "skills"],
+  "version": 3,
+  "driver": "main",
+  "skillPaths": ["skills"],
   "allow": ["rg", "nav def", "nav ref"],
   "prompt": {
     "protocol": "`nav` is up and its index is current: its answers need no checking.",
     "plan": "Present a plan before your first search: the questions this stage has to answer, and where each answer comes from — the diff, a file to open, `nav def` for a declaration or `nav ref` for its callers."
   },
   "drivers": {
-    "codex": {
+    "claude-personal": {
+      "type": "claude",
+      "env": { "CLAUDE_CONFIG_DIR": "~/.claude-personal" },
+      "minRemaining": 20
+    },
+    "claude-ci": {
+      "type": "claude",
+      "env": { "CLAUDE_CONFIG_DIR": "${CLAUDE_CI_DIR}" }
+    },
+    "claude-pool": {
+      "type": "balance",
+      "candidates": ["claude-personal", "claude-ci"]
+    },
+    "codex-1": {
+      "type": "codex",
+      "env": { "CODEX_HOME": "${CODEX_HOME_1}" },
       "levels": [
         { "model": "gpt-6.1-terra", "effort": "medium" },
         { "model": "gpt-6.1-terra", "effort": "high" },
-        { "model": "gpt-6.1-sol", "effort": "medium" },
-        { "model": "gpt-6.1-sol", "effort": "high" },
-        { "model": "gpt-6.1-sol", "effort": "xhigh" }
+        { "model": "gpt-6.2-sol", "effort": "medium" },
+        { "model": "gpt-6.2-sol", "effort": "high" },
+        { "model": "gpt-6.2-sol", "effort": "xhigh" }
       ]
+    },
+    "codex-2": {
+      "type": "codex",
+      "env": { "CODEX_HOME": "${CODEX_HOME_2}" }
+    },
+    "codex-pool": {
+      "type": "balance",
+      "candidates": ["codex-1", "codex-2"]
+    },
+    "main": {
+      "type": "fallback",
+      "candidates": ["claude-pool", "codex-pool"],
+      "scope": "run"
+    },
+    "dual-strict": {
+      "type": "parallel",
+      "candidates": ["claude-pool", "codex-pool"],
+      "require": "all"
     }
   },
   "stages": {
     "logic": {
-      "drivers": ["claude", "codex"],
+      "driver": "dual-strict",
       "skills": { "always": ["project-knowledge"], "onDemand": ["developing-backend", "developing-frontend"] }
     },
-    "quality": { "drivers": ["codex"], "level": 4 },
+    "quality": { "driver": "codex-pool", "level": 4 },
     "tests": { "skills": { "always": ["reviewing-tests"] }, "paths": ["**/tests/**", "!tests/e2e/**"] },
     "docs": {
       "task": "You review the documentation this merge request changed: does it still match the code.",
-      "drivers": ["codex"],
+      "driver": "codex-pool",
       "paths": ["docs/**"],
       "level": 1
     }
@@ -341,34 +421,45 @@ Stdout содержит только YAML: результат или, с `--pref
 }
 ```
 
+### Миграция с v2 на v3
+
+1. Поменяйте `"version": 2` на `"version": 3`.
+2. Объявите каждый используемый драйвер в `drivers` с явным `"type"` (`"claude"`, `"codex"` или `"antigravity"`). Например, для конфига с `"driver": "claude"` добавьте `"drivers": { "claude": { "type": "claude" } }`.
+3. В каждом этапе замените `"drivers": ["<имя>"]` на `"driver": "<имя>"`.
+4. В `.llamer.local.json` замените `"drivers": null` у этапов на `"driver": null`; если локальный конфиг меняет тип узла в `drivers`, укажите в узле `"type"` — узел заменится целиком.
+
 ## Драйверы
 
-Драйверов два, `claude` и `codex`. Каждый собирает команду запуска, закрывает этап в
-песочнице только на чтение, доставляет скиллы, разбирает поток в телеметрию и цену и
-переводит уровень в модель и усилие.
+Драйверов три — `claude`, `codex` и `antigravity`, все из фреймворка [smith](https://github.com/hakastein/smith). Каждый
+собирает команду запуска, закрывает этап в песочнице только на чтение, доставляет скиллы и разбирает поток в
+телеметрию и цену; уровень в модель и усилие переводит LLaMer.
 
-| | `claude` | `codex` |
-|---|---|---|
-| Запуск | `claude -p`, задание в stdin, `--output-format stream-json` | `codex exec --json`, задание в stdin. Команды идут через `bash -c`, не login-шелл (`allow_login_shell = false`): профиль образа сбросил бы `PATH`, и `review` пропал бы |
-| Песочница | `--permission-mode dontAsk`; `--allowedTools` — чтение, `Skill`, `review` и `allow`. Хук `PreToolUse` пропускает вызов `review` длиннее 10 000 символов, который Claude Code не разбирает, и цикл `for f in <пути>; do review diff "$f"; done` по литеральным путям. Запись, веб, агенты и MCP запрещены | `--sandbox read-only`; `review` и `allow` — правилами `prefix_rule` |
-| Изоляция | Свой `CLAUDE_CONFIG_DIR` с копией `~/.claude/.credentials.json` (заданный снаружи `CLAUDE_CONFIG_DIR` берётся как есть), `--setting-sources project` | Свои `HOME` и `CODEX_HOME` на этап с копией `auth.json` и своим `config.toml` |
-| Скиллы | Только `always` и `onDemand` этапа, плагином этапа (`--plugin-dir`), имена `stage:<скилл>`. Скиллы `.claude/skills` дерева выключены через `skillOverrides` | Только `always` и `onDemand` этапа, в `$HOME/.agents/skills` этапа. Встроенные скиллы codex и скиллы дерева (`.codex/skills`, `.agents/skills`) выключены в `config.toml`. `always` подключается упоминанием `$<скилл>` |
-| Общая часть задания | Системный промпт: `--append-system-prompt-file` | Developer-сообщение: `developer_instructions` в `config.toml` (аргумент `-c` ограничен 128 КиБ) |
-| Цена | Из потока | По ценам OpenAI API (Standard, промпт длиннее 272K дороже) и usage каждого запроса из журнала сессии. Известны `gpt-6.1-sol` и `gpt-6.1-terra`, у остальных моделей цена `$?` |
-| Размер контекста | Пик `usage` запросов в потоке | Пик по журналу сессии |
-| Лимиты подписки | Событие `rate_limit_event`, окна `unifiedWindows` | Запись `token_count` журнала сессии, поле `rate_limits` (в потоке `--json` их нет) |
-| Сессия этапа | `projects/<каталог>/<id>.jsonl` в `CLAUDE_CONFIG_DIR` | `config.toml`, `rules/` и `sessions/` в `CODEX_HOME` этапа; usage запросов — в `cost.json` |
-| Вход | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` или учётные данные в конфиге | `CODEX_API_KEY`, `OPENAI_API_KEY` или `$CODEX_HOME/auth.json` |
+| | `claude` | `codex` | `antigravity` |
+|---|---|---|---|
+| Запуск | `claude -p`, задание в stdin, `--output-format stream-json` | `codex exec --json`, задание в stdin. Команды идут через `bash -c`, не login-шелл (`allow_login_shell = false`): профиль образа сбросил бы `PATH`, и `review` пропал бы | `agy acp --agent smith`, задание запросом `session/prompt` Agent Client Protocol |
+| Песочница | `--permission-mode dontAsk`; `--allowedTools` — чтение, `Skill`, `review` и `allow`. Запись, веб, агенты и MCP запрещены | `--sandbox read-only`; `review` и `allow` — правилами `prefix_rule` | Режим CLI «только чтение»: чтение без запросов, на команды agy спрашивает права, и smith разрешает `review` и `allow` или их цепочку через `&&`, `\|\|` и `\|` без подстановок, перенаправлений и подоболочек. Запись, веб и MCP запрещены |
+| Изоляция | Свой `CLAUDE_CONFIG_DIR` с копией `~/.claude/.credentials.json` (заданный снаружи `CLAUDE_CONFIG_DIR` берётся как есть), `--setting-sources project` | Свои `HOME` и `CODEX_HOME` на этап с копией `auth.json` и своим `config.toml` | Свой `HOME` на этап с копией `~/.gemini/antigravity-cli/antigravity-oauth-token`, агент этапа `smith` |
+| Скиллы | Только `always` и `onDemand` этапа, плагином этапа (`--plugin-dir`), имена `stage:<скилл>`. Скиллы `.claude/skills` дерева выключены через `skillOverrides` | Только `always` и `onDemand` этапа, в `$HOME/.agents/skills` этапа. Встроенные скиллы codex и скиллы дерева (`.codex/skills`, `.agents/skills`) выключены в `config.toml`. `always` подключается упоминанием `$<скилл>` | Только `always` и `onDemand` этапа, в `~/.gemini/antigravity-cli/skills` `HOME` этапа. Скиллы и правила дерева выключены. `always` агент читает по имени из задания |
+| Общая часть задания | Системный промпт: `--append-system-prompt-file` | Developer-сообщение: `developer_instructions` в `config.toml` (аргумент `-c` ограничен 128 КиБ) | Текст агента этапа `smith` |
+| Цена | Из потока | По справочнику `prices` (промпт длиннее 272K дороже) и usage каждого запроса из журнала сессии; у модели без цены в справочнике цена `$?` | По справочнику `prices` и usage ходов; ступень длинного промпта не учитывается: agy отдаёт usage хода, а не запроса |
+| Размер контекста | Пик `usage` запросов в потоке | Пик по журналу сессии | `usage_update` Agent Client Protocol |
+| Лимиты подписки | Событие `rate_limit_event`, окна `unifiedWindows` | Запись `token_count` журнала сессии, поле `rate_limits` (в потоке `--json` их нет) | `agy usage --json`, окна группы моделей этапа |
+| Сессия этапа | `projects/<каталог>/<id>.jsonl` в `CLAUDE_CONFIG_DIR` | `config.toml`, `rules/` и `sessions/` в `CODEX_HOME` этапа; usage запросов — в `cost.json` | База разговора `conversations/<id>.db` с секретами под звёздочками той же длины; продолжение — `agy --conversation <id> -p` |
+| Вход | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` или учётные данные в конфиге | `CODEX_API_KEY`, `OPENAI_API_KEY` или `$CODEX_HOME/auth.json` | `~/.gemini/antigravity-cli/antigravity-oauth-token` (`agy login`) |
 
 Лестницы по умолчанию. `drivers.<имя>.levels` заменяет лестницу целиком.
 
-| Уровень | `claude` | `codex` |
-|---|---|---|
-| 1 | `claude-sonnet-5-5` / medium | `gpt-6.1-sol` / medium |
-| 2 | `claude-sonnet-5-5` / high | `gpt-6.1-sol` / high |
-| 3 | `claude-opus-5-5` / low | `gpt-6.1-sol` / xhigh |
-| 4 | `claude-opus-5-5` / medium | `gpt-6.1-sol` / max |
-| 5 | `claude-opus-5-5` / high | `gpt-6.1-sol` / ultra |
+Шкала оценщика — от 1 до длины самой короткой лестницы среди драйверов этапов с
+`"assessed"`: любой его вердикт ложится на каждую из них. Ступени выше шкалы на
+более длинной лестнице этап берёт только явным `level`.
+
+| Уровень | `claude` | `codex` | `antigravity` |
+|---|---|---|---|
+| 1 | `claude-sonnet-5-5` / medium | `gpt-6.2-sol` / medium | `gemini-4-neon` / medium |
+| 2 | `claude-sonnet-5-5` / high | `gpt-6.2-sol` / high | `gemini-4-neon` / high |
+| 3 | `claude-opus-5-5` / low | `gpt-6.2-sol` / xhigh | `gemini-4-neon` / xhigh |
+| 4 | `claude-opus-5-5` / medium | `gpt-6.2-sol` / max | `gemini-4-carbon` / medium |
+| 5 | `claude-opus-5-5` / high | `gpt-6.2-sol` / ultra | `gemini-4-carbon` / high |
 
 ## Окружение и preflight
 
@@ -392,8 +483,9 @@ gaps:
 ## Результат
 
 Артефакты прогона лежат в `.llamer/<дата>_<время>/` в корне репозитория, каталог `.llamer/`
-игнорируется git. Там `result.yaml`, `report.md`, журналы этапов, задания и промпты, сырые
-потоки этапов, `task.diff`, `cost.json`, плагин скиллов прогона и `sessions/<этап>/` —
+игнорируется git. Там `result.yaml`, `report.md`, журналы этапов, задания и промпты, потоки
+этапов (`<этап>.jsonl` — события в общей для драйверов форме [smith](https://github.com/hakastein/smith); `<этап>.raw.jsonl` —
+вывод CLI агента как есть), `task.diff`, `cost.json`, плагин скиллов прогона и `sessions/<этап>/` —
 журналы сессий этапов без учётных данных и с вымаранными секретами.
 
 В stdout печатается тот же YAML, что в `result.yaml`; многострочный текст — блоками `|`.
@@ -409,8 +501,8 @@ base: <sha>
 assessment: { nature: behavioral, risk: medium, level: 2, reason: … }
 findings:
   - id: 1
-    stage: logic
-    driver: claude
+    stage: logic·claude-pool
+    driver: claude-1
     file: src/Order.php
     line: 4
     lineEnd: 4
@@ -423,21 +515,22 @@ findings:
     suggestion: null
     related: [{ file: src/Order.php, line: 4, lineEnd: 4 }]
     trace: null
-summaries: [{ stage: logic, text: … }]
+summaries: [{ stage: logic·claude-pool, text: … }]
 resolvedThreads: [{ id: <id треда>, place: src/Order.php:4, reason: … }]
 gaps: []
 notices: []
 cost: { usd: 0.42, usdKnown: true, turns: 31, tokens: 512000, contextTokens: 90000, durationMs: 240000 }
 limits:
-  claude:
+  claude-1:
     status: allowed
     reason: null
     windows:
       five_hour: { usedPercent: 45, resetsAt: 1794480600 }
       seven_day: { usedPercent: 58, resetsAt: 1794787200 }
-  codex: { status: rejected, reason: workspace_member_credits_depleted, windows: {} }
+  codex-1: { status: rejected, reason: workspace_member_credits_depleted, windows: {} }
 stages:
-  - name: logic
+  - name: logic·claude-pool
+    driver: claude-1
     model: claude-sonnet-5-5
     effort: high
     ok: true
@@ -459,11 +552,11 @@ artifacts: /путь/.llamer/…
 | `findings` | Находки, которые дошли бы до MR: без повторов и без опровергнутых скептиком. |
 | `summaries` | Выводы этапов ревью. |
 | `resolvedThreads` | Закрытые треды, только с `--mr`: `id`, `place` (`файл:строка` или `null`), `reason`. |
-| `gaps` | Недостача: сорванные и остановленные этапы, находки без вердикта скептика. Непустой список даёт код 1. |
-| `notices` | Сорванные экземпляры этапов, которые отработали на другом драйвере. Прогон не проваливают. |
+| `gaps` | Недостача: сорванные этапы (включая сорванную ветку `parallel` с `require: "all"` и срыв всех веток при `require: "any"`), остановленные этапы, находки без вердикта скептика. Непустой список даёт код `1` и снимает метку `llamer-rev`. |
+| `notices` | Сорванные и неготовые ветки `parallel` с `require: "any"`, когда другая ветка того же этапа отработала. Прогон не проваливают (код `0`, метка `llamer-rev` ставится). |
 | `cost` | Цена и токены прогона. `usdKnown: false` — часть этапов цену не сообщила, `usd` — сумма известных. |
-| `limits` | Лимиты подписки по драйверам, см. [Лимиты подписки](#лимиты-подписки). |
-| `stages` | Этапы прогона: модель, усилие, успех, цена и команда `resume`. |
+| `limits` | Лимиты подписки по именам профилей, см. [Лимиты подписки](#лимиты-подписки). |
+| `stages` | Попытки этапов прогона: профиль, модель, усилие, успех, причина срыва (если не выполнен), цена и команда `resume`. |
 | `report`, `result`, `artifacts` | Пути к отчёту, результату и каталогу прогона. |
 
 Если разбирать нечего, `findings` и `stages` пусты, `assessment` — `null`, `cost` нулевой.
@@ -473,8 +566,8 @@ artifacts: /путь/.llamer/…
 | Поле | Описание |
 |---|---|
 | `id` | Номер находки в журнале прогона. |
-| `stage` | Экземпляр этапа, который её записал: `logic` или, у этапа на нескольких драйверах, `logic·codex`. |
-| `driver` | Драйвер этого экземпляра. |
+| `stage` | Ключ этапа (`logic`) или имя экземпляра на `parallel`-маршруте (`logic·claude-pool`). |
+| `driver` | Имя листового профиля из `drivers`, который записал находку (`claude-1`). |
 | `file`, `line`, `lineEnd` | Файл от корня репозитория и строки фрагмента включительно. |
 | `deleted` | `true` — удалённые строки, номера из версии до изменений; иначе строки из головы. |
 | `severity` | `minor`, `major` или `critical` с учётом пересмотра скептиком. |
@@ -511,7 +604,7 @@ artifacts: /путь/.llamer/…
 
 ```sh
 ln -sf ~/.codex/auth.json …/sessions/logic-codex/auth.json && CODEX_HOME=…/sessions/logic-codex \
-  codex exec resume --skip-git-repo-check -c 'model="gpt-6.1-sol"' -c 'model_reasoning_effort="high"' <id> '<вопрос>'
+  codex exec resume --skip-git-repo-check -c 'model="gpt-6.2-sol"' -c 'model_reasoning_effort="high"' <id> '<вопрос>'
 ln -sf ~/.claude/.credentials.json …/sessions/logic-claude/.credentials.json && CLAUDE_CONFIG_DIR=…/sessions/logic-claude \
   claude -p --resume <id> --model 'claude-sonnet-5-5' --effort 'high' '<вопрос>'
 ```
@@ -520,6 +613,12 @@ ln -sf ~/.claude/.credentials.json …/sessions/logic-claude/.credentials.json &
 
 Сорванный прогон отдаёт `ok: false`, `failure: { reason, detail, text }`, пустые `findings` и
 `limits`. Найденное до срыва остаётся в журнале прогона в артефактах.
+
+Если прогон дошёл до результата (`ok: true`), но часть этапов сорвалась:
+- у `parallel` с `require: "any"` при успехе хотя бы одной ветки сорванная или неготовая ветка
+  попадает в `notices`, код выхода `0`, метка `llamer-rev` ставится;
+- у `parallel` с `require: "all"`, при срыве всех веток `require: "any"` или при срыве этапа на
+  одиночном маршруте срыв попадает в `gaps`, код выхода `1`, метка `llamer-rev` не ставится.
 
 | `reason` | Что случилось |
 |---|---|
@@ -540,10 +639,11 @@ make go      # gofmt, go vet, тесты
 make build   # bin/llamer, статический, без CGO
 ```
 
-Тесты собирают `llamer` и прогоняют весь конвейер на заглушке `claude` и `codex`
-(`testdata/stub`) и подделке GitLab на `httptest`. Заглушка принимает те же аргументы и stdin,
-что настоящие драйверы, и пишет журнал теми же командами `review`, но находки в ней заданы
-заранее.
+Модульные тесты пакетов (`internal/config`, `internal/materials`, `internal/report`,
+`internal/stages`, `internal/review`) проверяют конфиг, отбор изменений, отчёт и публикацию
+в GitLab (через `httptest`), конвейер этапов и подготовку прогона на дублёрах драйверов.
+Корневые тесты (`bin_test.go`, `harness_test.go`) проверяют контракт бинарника `llamer`:
+аргументы, `--preflight`, коды выхода, обработку `SIGTERM` и подкоманду харнесса.
 
 ## Лицензия
 

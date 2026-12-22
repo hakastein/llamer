@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hakastein/llamer/internal/agent"
-	"github.com/hakastein/llamer/internal/config"
 	"github.com/hakastein/llamer/internal/domain"
 	"github.com/hakastein/llamer/internal/git"
 	"github.com/hakastein/llamer/internal/gitlab"
 	"github.com/hakastein/llamer/internal/materials"
+	"github.com/hakastein/smith/cost"
 )
 
 // PluralRu — форма русского слова по числу: файл, файла, файлов.
@@ -42,12 +41,12 @@ func titled(titles map[string]string, v string) string {
 	return v
 }
 
-func riskNote(assessment *domain.Assessment, signals materials.Signals, reviewed string) string {
+func riskNote(assessment *domain.Assessment, scale int, signals materials.Signals, reviewed string) string {
 	parts := []string{
 		"**Оценка перед разбором**", "",
 		"Изменение " + titled(natureTitles, assessment.Nature) + ", риск " + titled(riskTitles, assessment.Risk) + ".", "",
 		"Обоснование: " + assessment.Reason, "",
-		fmt.Sprintf("Разбор идёт на уровне %d из %d.", assessment.Level, config.LevelCount), "",
+		fmt.Sprintf("Разбор идёт на уровне %d из %d.", assessment.Level, scale), "",
 		signals.Summary(),
 	}
 	if reviewed != "" {
@@ -132,16 +131,10 @@ type Shortfall struct {
 	Failed                int
 }
 
-// collectShortfall — сорванный экземпляр этапа, чей этап отработал на другом
-// драйвере, — не недостача: разбор этапа есть. О нём сообщается, прогон не проваливается.
-func collectShortfall(state *domain.State, unpublished []*domain.Finding, records []*agent.Record) Shortfall {
+// collectShortfall — сорванный экземпляр этапа, чей этап отработал в другой
+// ветке, — не недостача: разбор этапа есть. О нём сообщается, прогон не проваливается.
+func collectShortfall(state *domain.State, unpublished []*domain.Finding, done map[string]bool) Shortfall {
 	s := Shortfall{Gaps: []string{}, Author: []string{}, Notices: []string{}}
-	done := map[string]bool{}
-	for _, r := range records {
-		if r.OK {
-			done[r.Key] = true
-		}
-	}
 	for _, stop := range state.Stopped {
 		name := stop.Name
 		if name == "" {
@@ -152,7 +145,7 @@ func collectShortfall(state *domain.State, unpublished []*domain.Finding, record
 	for _, f := range state.Failures {
 		line := "этап «" + f.Stage + "» сорвался: " + f.Reason
 		if done[f.Key] {
-			notice := line + " — этап «" + f.Key + "» отработал на другом драйвере"
+			notice := line + " — этап «" + f.Key + "» отработал в другой ветке"
 			s.Notices = append(s.Notices, notice)
 			s.Author = append(s.Author, notice)
 		} else {
@@ -229,9 +222,11 @@ func CollectDropped(findings []*domain.Finding) []string {
 type Review struct {
 	Journal   *domain.State
 	Materials *materials.Materials
-	Stages    []*agent.Record
+	Stages    []*cost.Stage
+	Done      map[string]bool // ключи этапов, считающихся выполненными
 	MarkSha   string
 	ElapsedMs int64
+	Scale     int // верх шкалы оценщика
 
 	repeats []string
 	kept    []*domain.Finding
@@ -244,7 +239,7 @@ func (r *Review) RiskNote() string {
 	if r.Assessment() == nil {
 		return ""
 	}
-	return riskNote(r.Assessment(), r.Materials.Signals, ScopeBlock(r.Materials.Task))
+	return riskNote(r.Assessment(), r.Scale, r.Materials.Signals, ScopeBlock(r.Materials.Task))
 }
 
 func (r *Review) BaseSha() string { return r.Materials.BaseSha() }
@@ -279,7 +274,7 @@ func (r *Review) doSplit() {
 }
 
 func (r *Review) Shortfall(unpublished []*domain.Finding) Shortfall {
-	return collectShortfall(r.Journal, unpublished, r.Stages)
+	return collectShortfall(r.Journal, unpublished, r.Done)
 }
 
 // Summary — пустая сводка не должна стать пустым комментарием в MR.
@@ -292,7 +287,7 @@ func (r *Review) Status(unpublished []*domain.Finding) string {
 	if n := len(unpublished); n > 0 {
 		status = fmt.Sprintf("_Ревью выполнено, %d %s опубликовать не удалось — см. сводку._", n, PluralRu(n, "замечание", "замечания", "замечаний"))
 	}
-	stats := agent.FormatRunStats(r.Stages, r.ElapsedMs)
+	stats := runStats(r.Stages, r.ElapsedMs)
 	// Метка статуса — точка отсчёта `--since-last`: с сорванным или прекращённым
 	// этапом или неопубликованными находками она дала бы следующему прогону пропустить неразобранное.
 	mark := ""
@@ -300,4 +295,35 @@ func (r *Review) Status(unpublished []*domain.Finding) string {
 		mark = r.MarkSha
 	}
 	return gitlab.WithRevisionMark(gitlab.StatusMarker+"\n"+status+"\n\n"+stats, mark)
+}
+
+func formatDuration(ms int64) string {
+	s := (ms + 500) / 1000
+	if s < 60 {
+		return fmt.Sprintf("%d с", s)
+	}
+	return fmt.Sprintf("%d мин %d с", s/60, s%60)
+}
+
+// runStats — токены и время по этапам: по ним видно, что разбор не был пустым.
+func runStats(stages []*cost.Stage, elapsedMs int64) string {
+	var tokens int64
+	approx := ""
+	var rows []string
+	for _, s := range stages {
+		tokens += s.Outcome.Tokens()
+		if s.Outcome.UsageApprox {
+			approx = "≈"
+		}
+		r := rowOf(s)
+		rows = append(rows, fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s |", r.Name, r.Model, r.Effort, formatDuration(s.Outcome.DurationMs), r.Turns, r.Tokens, r.Context))
+	}
+	lines := []string{
+		fmt.Sprintf("Разбор занял %s, потрачено %s%s токенов.", formatDuration(elapsedMs), approx, number(tokens)),
+		"", "<details><summary>По этапам</summary>", "",
+		"| Этап | Модель | Усилие | Время | Ходы | Токены | Размер контекста |",
+		"|---|---|---|---|---|---|---|",
+	}
+	lines = append(append(lines, rows...), "", "</details>")
+	return strings.Join(lines, "\n")
 }
