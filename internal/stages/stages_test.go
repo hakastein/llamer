@@ -1414,7 +1414,6 @@ func TestParallelRequireAnyAndAll(t *testing.T) {
 	})
 }
 
-// Закрытый путь и слишком длинное слово в команде этапа не срывают прогон.
 func TestUnreadablePathInStageCommand(t *testing.T) {
 	isolateGit(t)
 	dir := filepath.Join(t.TempDir(), "closed")
