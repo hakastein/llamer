@@ -1413,3 +1413,19 @@ func TestParallelRequireAnyAndAll(t *testing.T) {
 		assert.Empty(t, out.Journal.Failures)
 	})
 }
+
+func TestUnreadablePathInStageCommand(t *testing.T) {
+	isolateGit(t)
+	dir := filepath.Join(t.TempDir(), "closed")
+	require.NoError(t, os.Mkdir(dir, 0))
+	drv := newFakeDriver("claude", map[string]stageHandler{
+		"logic": func(ctx context.Context, args drivers.Args, brief *harness.Brief, j *domain.Journal, tel *agent.Telemetry) (*agent.Outcome, error) {
+			tel.Accept(&agent.Event{Turn: &agent.Turn{Blocks: []agent.Block{{
+				Call: &agent.Call{Name: "Bash", Command: "ls -ld " + dir + "/pkg " + strings.Repeat("x", 5000)},
+			}}}})
+			return defaultStageRun(args, brief, j, tel)
+		},
+	})
+	_, err := stages.Run(buildToolkit(t, kitOpts{drivers: map[string]*fakeDriver{"claude": drv}}))
+	require.NoError(t, err)
+}
