@@ -38,6 +38,14 @@ func TestArgumentErrors(t *testing.T) {
 	assert.NotEmpty(t, help.stdout)
 }
 
+func TestVersion(t *testing.T) {
+	t.Parallel()
+	r := runLlamer(t, t.TempDir(), []string{"--version"}, nil)
+	assert.Equal(t, 0, r.status, r.stderr)
+	assert.Regexp(t, `^llamer version \S+\n$`, r.stdout)
+	assert.Empty(t, r.stderr)
+}
+
 func TestMissingTaskFile(t *testing.T) {
 	t.Parallel()
 	root := makeRepo(t, baseConfig())

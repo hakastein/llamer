@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -42,6 +43,7 @@ const Help = `llamer — агентное ревью изменений: оце�
 Прочее:
   --config <файл>             конфиг вместо .llamer.json в корне репозитория; .llamer.local.json рядом с ним накладывается
   --preflight                 проверить окружение, напечатать пробелы в YAML и выйти
+  --version                   версия LLaMer
   -h, --help                  эта справка
 `
 
@@ -136,6 +138,9 @@ func Execute(argv []string, stdout io.Writer) int {
 			code = runMain(func(ctx context.Context) (bool, error) { return review.Main(ctx, o, factories, stdout) })
 			return nil
 		}}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		root.Version = info.Main.Version
+	}
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return &runenv.InputError{Message: harness.FlagError(err) + " — справка: llamer --help"}
@@ -155,7 +160,7 @@ func Execute(argv []string, stdout io.Writer) int {
 	root.AddCommand(&cobra.Command{Use: harness.Subcommand, Hidden: true, DisableFlagParsing: true,
 		Run: func(_ *cobra.Command, args []string) { code = harness.Main(args, os.Stdout, os.Stderr) }})
 	root.SetArgs(argv)
-	root.SetOut(os.Stderr)
+	root.SetOut(stdout)
 	root.SetErr(os.Stderr)
 	if err := root.Execute(); err != nil {
 		var input *runenv.InputError
