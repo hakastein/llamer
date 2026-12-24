@@ -1,4 +1,4 @@
-// Package git — вызовы git прогона.
+// Package git — вызовы git запуска.
 package git
 
 import (

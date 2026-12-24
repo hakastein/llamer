@@ -9,7 +9,6 @@ import (
 	"github.com/hakastein/smith/router"
 )
 
-// Outcome — итог прогона этапов: единственное, что пересекает границу pipeline → cli.
 type Outcome struct {
 	Journal    *domain.State
 	Assessment *domain.Assessment
@@ -23,10 +22,8 @@ type Outcome struct {
 
 func (o *Outcome) OK() bool { return o.Assessment != nil }
 
-// Run — протокол прогона: волна оценки (оценщик и треды) → проверка вердикта →
-// волна разбирающих этапов на глубине от оценщика, экземпляр на каждый драйвер
-// этапа → дедупликация → скептик, каждому — свёртка предыдущих журналов. В
-// каждой волне первым идёт ведущий этап, остальные — с началом его ответа.
+// Run выполняет этапы: оценка и треды, этапы ревью, дедупликация, скептик.
+// Без вердикта оценщика возвращает Outcome с пустым Assessment.
 func Run(tk *Toolkit) (*Outcome, error) {
 	tk.protocol = protocol{tk.Materials}
 	assess := NewAssess(tk)

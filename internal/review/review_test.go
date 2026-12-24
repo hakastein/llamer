@@ -325,7 +325,7 @@ func TestPricesLoadedOnlyForNonClaudeDrivers(t *testing.T) {
 		assert.Nil(t, rec["claude"].settings.Prices)
 	})
 
-	// Сбой загрузки цен не роняет прогон: каталог nil, Main завершается успешно.
+	// Сбой загрузки цен не роняет запуск: каталог nil, Main завершается успешно.
 	t.Run("missing prices file keeps run going", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "no-such-prices.json")
 		cfg, err := json.Marshal(map[string]any{
@@ -411,7 +411,7 @@ func TestPreflightPartialAndMissingEnv(t *testing.T) {
 		assert.Empty(t, doc.Gaps)
 	})
 
-	// parallel с неготовой веткой: при require=any preflight ok=true и прогон даёт notice,
+	// parallel с неготовой веткой: при require=any preflight ok=true и запуск даёт notice,
 	// при require=all preflight ok=false с пробелом config-env.
 	t.Run("parallel unready branch any vs all", func(t *testing.T) {
 		cfgAny := `{

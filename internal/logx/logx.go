@@ -1,5 +1,5 @@
-// Package logx — лог прогона в stderr с отметкой времени от начала прогона и меткой [llamer], без секретов окружения:
-// stdout процесса остаётся его результату. Записи slog из smith идут сюда же через Handler.
+// Package logx — лог в stderr с вымаранными секретами окружения; stdout занят результатом.
+// Записи slog из smith идут сюда через Handler.
 package logx
 
 import (
@@ -15,22 +15,20 @@ import (
 	"github.com/hakastein/smith/redact"
 )
 
-// StartedAt — начало прогона.
 var StartedAt = time.Now()
 
 var mu sync.Mutex
 
 const prefix = "[llamer] "
 
-// SinceStart — миллисекунды от начала прогона.
+// SinceStart — миллисекунды от старта процесса.
 func SinceStart() int64 { return time.Since(StartedAt).Milliseconds() }
 
 func elapsed() string {
 	return fmt.Sprintf("%5d", (SinceStart()+500)/1000)
 }
 
-// Stamped пишет строки текста с отметкой времени. Вымарывание здесь, а не у
-// вызывающих: в лог идут текст модели, argv и ошибки.
+// Stamped пишет строки текста с отметкой времени и вымаранными секретами.
 func Stamped(text string) {
 	var b strings.Builder
 	for _, line := range strings.Split(redact.Secrets(text), "\n") {

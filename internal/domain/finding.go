@@ -1,4 +1,4 @@
-// Package domain — находки и журнал прогона.
+// Package domain — находки и журнал запуска.
 package domain
 
 import (
@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Refusal — отказ агенту: чинится исправленным вызовом, а не остановкой прогона.
+// Refusal — отказ на вызов команды `review`: текст читает агент и повторяет вызов исправленным.
 type Refusal struct{ Message string }
 
 func (r *Refusal) Error() string { return r.Message }
@@ -159,7 +159,7 @@ func (f *FindingEvent) AssertSuggestionApplies(fileLines []string, suggestion st
 		return Refuse("--suggestion не привязать к удалённой строке: заменять нечего, опиши правку в --text")
 	}
 	if f.Span() > MaxSuggestionSpan {
-		return Refuse("правка на %d строк слишком велика: предел %d. Правку такого размера объясняют текстом, а не кнопкой применения",
+		return Refuse("правка на %d строк слишком велика: предел %d. Правку такого размера опиши в --text",
 			f.Span(), MaxSuggestionSpan)
 	}
 	if f.LineEnd > len(fileLines) {

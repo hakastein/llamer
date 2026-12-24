@@ -1,4 +1,4 @@
-// Package artifacts — каталог прогона: промпты, потоки событий, сессии и тексты.
+// Package artifacts — каталог запуска: промпты, потоки событий, сессии и тексты.
 package artifacts
 
 import (
@@ -26,16 +26,12 @@ func StageSlug(name string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(slugJunk.ReplaceAllString(name, "-"), "-"), "-")
 }
 
-// Run — каталог артефактов прогона.
 type Run struct {
 	Path string
 }
 
-// Open — каталог прогона `<дата>_<время>`, занятое имя — с суффиксом `-2`,
-// `-3`…: каталог создаётся атомарно, и два прогона в одну секунду не делят
-// журналы. `.gitignore` со звёздочкой внутри каталога артефактов: снимок
-// рабочего дерева (`--head worktree`) и поиск по коду иначе захватили бы
-// артефакты прошлых прогонов.
+// Open создаёт каталог запуска атомарно: два запуска в одну секунду получают разные каталоги.
+// Каталог артефактов закрыт `.gitignore` от снимка `--head worktree` и поиска по коду.
 func Open(root string, startedAt time.Time) (*Run, error) {
 	stamp := startedAt.UTC().Format("2006-01-02_15-04-05")
 	base := filepath.Join(root, Dir)
@@ -60,8 +56,7 @@ func Open(root string, startedAt time.Time) (*Run, error) {
 	return r, nil
 }
 
-// lineFile — файл строк потока этапа. Сбой записи прогон не роняет: разбор и
-// публикация от потока не зависят, — о нём один раз говорит лог.
+// Сбой записи не срывает запуск и попадает в лог один раз.
 type lineFile struct {
 	file   *os.File
 	failed bool
@@ -83,7 +78,7 @@ func openLines(path, stage, what string) *lineFile {
 func (f *lineFile) fail(err error) {
 	if !f.failed {
 		f.failed = true
-		logx.Logf("[%s] %s этапа не пишется (%s) — в артефакты не ляжет", f.stage, f.what, err)
+		logx.Logf("[%s] %s этапа не записывается (%s), в артефактах его не будет", f.stage, f.what, err)
 	}
 }
 

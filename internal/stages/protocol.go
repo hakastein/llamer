@@ -23,12 +23,10 @@ const SearchPlan = "Present a plan before your first search: the questions this 
 	"A text search matches strings, not types: read every hit before counting it, a " +
 	"method of another class with the same name is not a caller."
 
-// protocol — общие для всех этапов куски задания: как устроен прогон, откуда
-// дифф, как говорить с харнессом, как строить план. О проекте — только то, что
-// задал его конфиг (`prompt`).
+// protocol — разделы задания, общие для всех этапов.
 type protocol struct{ materials *materials.Materials }
 
-// note — `prompt.protocol` конфига: строка о прогоне, которую знает проект.
+// note — `prompt.protocol` конфига.
 func (p protocol) protocol(note string) string {
 	text := "You are a review stage inside CI/CD: nobody is at the keyboard, and there is " +
 		"nobody to ask.\n\n" +
@@ -223,8 +221,7 @@ func listed(items []string) string {
 	return strings.Join(items, "")
 }
 
-// FormatStages — разбирающие этапы прогона одной фразой: этап на parallel-маршруте
-// назван каждым экземпляром.
+// FormatStages — список этапов ревью одной фразой; этап на parallel-маршруте назван каждым экземпляром.
 func FormatStages(cfg *config.Config) string {
 	var names []string
 	for _, s := range cfg.AnalysisStages() {

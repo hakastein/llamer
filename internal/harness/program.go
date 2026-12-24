@@ -1,4 +1,4 @@
-// Package harness — команда `review`, которой этап пишет журнал прогона.
+// Package harness — команда `review`, которой этап пишет журнал запуска.
 package harness
 
 import (

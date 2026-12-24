@@ -46,7 +46,6 @@ func rowOf(s *cost.Stage) row {
 	return row{name, o.Model, o.Effort, fmt.Sprint(o.Turns), approx + number(o.Tokens()), number(o.ContextTokens), agent.FormatCost(o)}
 }
 
-// table — таблица расхода по этапам и итог прогона длительностью elapsedMs.
 func table(stages []*cost.Stage, elapsedMs int64) string {
 	rows := [][]string{{"Этап", "Модель", "Усилие", "Время", "Ходы", "Токены", "Размер контекста", "Цена"}}
 	var worked int64
@@ -116,8 +115,7 @@ func writeCostJSON(path string, stages []*cost.Stage) error {
 	return os.WriteFile(path, append(data, '\n'), 0o666)
 }
 
-// LogCost — расход прогона в лог и в cost.json каталога dir: таблица по этапам, лимиты драйверов и команды
-// продолжения сессий.
+// LogCost пишет расход этапов в лог и в cost.json каталога dir, в лог — ещё лимиты и команды продолжения сессий.
 func LogCost(dir string, stages []*cost.Stage, elapsedMs int64) {
 	if len(stages) == 0 {
 		return

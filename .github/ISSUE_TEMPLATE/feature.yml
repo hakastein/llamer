@@ -1,0 +1,16 @@
+name: Предложение
+description: Новая возможность или изменение поведения
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Задача
+      description: Что нужно сделать и что мешает сейчас.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+      description: Флаги, ключи конфига, пример результата.

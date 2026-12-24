@@ -153,7 +153,7 @@ func TestDryRunNothingOwn(t *testing.T) {
 	assert.Empty(t, srv.writes())
 }
 
-// Отмена прогона завершает внешнюю команду подготовки вместе с её потомками:
+// Отмена запуска завершает внешнюю команду подготовки вместе с её потомками:
 // потомок, держащий трубы команды, не задерживает выход, worktree головы снят с учёта.
 func TestSigtermDuringExternalCommand(t *testing.T) {
 	t.Parallel()

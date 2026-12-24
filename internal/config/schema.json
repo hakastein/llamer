@@ -27,6 +27,9 @@
     "prices": {
       "$ref": "#/$defs/text"
     },
+    "timeout": {
+      "$ref": "#/$defs/text"
+    },
     "drivers": {
       "type": "object",
       "additionalProperties": {
@@ -250,6 +253,9 @@
         "level": {
           "$ref": "#/$defs/level"
         },
+        "timeout": {
+          "$ref": "#/$defs/text"
+        },
         "allow": {
           "$ref": "#/$defs/commands"
         },
@@ -271,6 +277,9 @@
         "level": {
           "$ref": "#/$defs/level"
         },
+        "timeout": {
+          "$ref": "#/$defs/text"
+        },
         "allow": {
           "$ref": "#/$defs/commands"
         },
@@ -291,6 +300,9 @@
         },
         "level": {
           "$ref": "#/$defs/level"
+        },
+        "timeout": {
+          "$ref": "#/$defs/text"
         },
         "paths": {
           "$ref": "#/$defs/texts"
@@ -321,6 +333,9 @@
         },
         "level": {
           "$ref": "#/$defs/level"
+        },
+        "timeout": {
+          "$ref": "#/$defs/text"
         },
         "paths": {
           "$ref": "#/$defs/texts"

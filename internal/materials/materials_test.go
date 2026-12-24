@@ -347,22 +347,22 @@ func TestSinceLastMergedSharedAfterMarkExcluded(t *testing.T) {
 	commit(t, dir, map[string]string{"release-late.php": "поздний релиз\n"}, "релиз ушёл вперёд")
 	runGit(t, dir, "checkout", "-q", "PROJ-10")
 	mergeBranch(t, dir, "release")
-	head := commit(t, dir, map[string]string{"task-2.php": "правка после прогона\n"}, "после прогона")
+	head := commit(t, dir, map[string]string{"task-2.php": "правка после запуска\n"}, "после запуска")
 
 	scope := planSinceLast(t, dir, head, mark)
 
 	assert.Equal(t, []string{"task-2.php"}, scope.Diff.Files)
 	assert.Equal(t, mark, scope.Task.Since)
-	assert.Equal(t, []string{"origin/develop", "origin/release", "origin/main", "прошлый прогон"}, baseRevs(scope.Task.Bases))
+	assert.Equal(t, []string{"origin/develop", "origin/release", "origin/main", "прошлое ревью"}, baseRevs(scope.Task.Bases))
 }
 
 func TestSinceLastLaterOfTwoMarks(t *testing.T) {
 	isolateGit(t)
 	dir := upstream(t)
 	branchFrom(t, dir, "PROJ-10", "release")
-	early := commit(t, dir, map[string]string{"task.php": "задача\n"}, "первый прогон")
-	late := commit(t, dir, map[string]string{"task-2.php": "правка\n"}, "второй прогон")
-	head := commit(t, dir, map[string]string{"task-3.php": "после прогонов\n"}, "после прогонов")
+	early := commit(t, dir, map[string]string{"task.php": "задача\n"}, "первый запуск")
+	late := commit(t, dir, map[string]string{"task-2.php": "правка\n"}, "второй запуск")
+	head := commit(t, dir, map[string]string{"task-3.php": "после запусков\n"}, "после запусков")
 
 	for _, marks := range [][]string{{late, early}, {early, late}} {
 		scope := planSinceLast(t, dir, head, marks...)

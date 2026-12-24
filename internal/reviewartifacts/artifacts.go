@@ -41,8 +41,7 @@ func Open(root string, startedAt time.Time) (*Run, error) {
 
 func (r *Run) OpenJournal(name string) *domain.Journal { return domain.OpenJournal(r.journalDir, name) }
 
-// ArchiveJournal переносит журнал сорванной попытки этапа в journal-attempts,
-// чтобы её события не попадали в свёртку прогона и оставались только в артефактах.
+// ArchiveJournal переносит журнал сорванной попытки в journal-attempts: в состояние запуска её события не входят.
 func (r *Run) ArchiveJournal(stageID string, attempt int) error {
 	src := filepath.Join(r.journalDir, stageID+".jsonl")
 	if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
@@ -66,9 +65,8 @@ func (r *Run) SaveBrief(stageKey string, brief *harness.Brief) (string, error) {
 	return path, os.WriteFile(path, append(data, '\n'), 0o666)
 }
 
-// RedactJournals — журналы пишет харнесс в окружении этапа, где секретов
-// llamer нет, — и вымарать их там нечем. Вымарываются после прогона; сбой —
-// ошибка прогона: невымаранный журнал иначе молча остался бы в артефактах.
+// RedactJournals вымарывает секреты в журналах этапов: харнесс пишет журналы
+// в окружении этапа, где значений секретов llamer нет.
 func (r *Run) RedactJournals() error {
 	if err := redactJournalDir(r.journalDir); err != nil {
 		return err

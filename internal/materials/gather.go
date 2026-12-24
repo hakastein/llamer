@@ -106,7 +106,6 @@ func FoldDeleted(text string) (string, int) {
 	return strings.Join(chunks, ""), folded
 }
 
-// Request — вход прогона: merge request GitLab или ревизии репозитория.
 type Request interface {
 	Kind() string
 	HeadSha() string
@@ -123,22 +122,22 @@ func collectThreads(request Request) []Thread {
 	}
 	discussions, err := request.Discussions()
 	if err != nil {
-		logx.Logf("треды MR прочитать не удалось (%s) — разбор может повторить сказанное", err)
+		logx.Logf("треды MR прочитать не удалось (%s), ревью может повторить опубликованные замечания", err)
 		return []Thread{}
 	}
 	threads := SummariseThreads(discussions)
 	if len(threads) > 0 {
-		logx.Logf("уже сказанное в MR: %d замечаний по строкам", len(threads))
+		logx.Logf("тредов на строках MR: %d", len(threads))
 	}
 	return threads
 }
 
-// previousRunMarks — метки ревизии со сводок прошлых прогонов. Только из
-// заметок, начинающихся маркером статуса: цитата сводки в ответе человека несёт ту же метку.
+// Метки берутся только из заметок, начинающихся маркером статуса: цитата сводки
+// в ответе человека содержит ту же метку.
 func previousRunMarks(request Request) []string {
 	discussions, err := request.Discussions()
 	if err != nil {
-		logx.Logf("заметки MR для --since-last прочитать не удалось (%s) — разбирается весь реквест", err)
+		logx.Logf("заметки MR для --since-last прочитать не удалось (%s), проверяется весь реквест", err)
 		return []string{}
 	}
 	var bodies []string
@@ -187,7 +186,7 @@ func PlanReviewScope(ctx context.Context, request Request, tree string, sinceLas
 	return &Scope{RequestDiff: requestDiff, Task: task, Diff: task.Diff, NothingOwn: task.Diff.IsEmpty()}, nil
 }
 
-// Gather — пакет контекста и материалы этапов. saveDiff кладёт дифф в артефакты прогона.
+// Gather — пакет контекста и материалы этапов. saveDiff кладёт дифф в артефакты запуска.
 func Gather(ctx context.Context, request Request, tree string, scope *Scope, issue string, saveDiff func(name, text string) (string, error)) (*Materials, error) {
 	if issue != "" {
 		logx.Logf("текст задачи: %d символов", chars(issue))
@@ -252,10 +251,9 @@ type TaskChanges struct {
 	Diff       *Diff
 	Conflicted []string
 	Excluded   []string
-	Since      string // метка прошлого прогона или пусто
+	Since      string // ревизия прошлого ревью; пусто — без --since-last
 }
 
-// MachineAuthor — автор служебных коммитов прогона.
 var MachineAuthor = []string{
 	"GIT_AUTHOR_NAME=llamer", "GIT_AUTHOR_EMAIL=llamer@localhost",
 	"GIT_COMMITTER_NAME=llamer", "GIT_COMMITTER_EMAIL=llamer@localhost",
@@ -327,8 +325,7 @@ func takeFromRequestBase(ctx context.Context, tree string, paths []string, reque
 	return git.Git(ctx, []string{"write-tree"}, cwd, env)
 }
 
-// virtualBase — всё, что уже есть в исключённых ревизиях, в одном коммите.
-// Коммит, а не голое дерево: этапы читают базу через `git show <sha>:<путь>`.
+// virtualBase сливает исключённые ревизии в один коммит: этапы читают базу через `git show <sha>:<путь>`.
 func virtualBase(ctx context.Context, bases []Base, requestBase, cwd string) (string, []string, error) {
 	head := bases[0].Sha
 	var conflicted []string
@@ -366,9 +363,8 @@ func virtualBase(ctx context.Context, bases []Base, requestBase, cwd string) (st
 	return head, sorted, nil
 }
 
-// lastReviewed — метка прошлого прогона, от которой считать: последняя из тех,
-// чья ревизия есть в истории головы. Метка вне истории — голова переписана.
-// Совпавшая с базой реквеста ничего не сужает.
+// lastReviewed — последняя метка из истории головы; пусто — проверяется весь реквест.
+// Метка вне истории остаётся после force-push или rebase.
 func lastReviewed(ctx context.Context, marks []string, head, requestBase, cwd string) string {
 	var inHistory, dropped []string
 	for _, sha := range marks {
@@ -385,7 +381,7 @@ func lastReviewed(ctx context.Context, marks []string, head, requestBase, cwd st
 		logx.Log("--since-last: метки вне истории головы пропущены (force-push или rebase): " + strings.Join(dropped, ", "))
 	}
 	if len(inHistory) == 0 {
-		logx.Log("--since-last: годной метки прошлого прогона нет — разбирается весь реквест")
+		logx.Log("--since-last: подходящей метки прошлого ревью нет, проверяется весь реквест")
 		return ""
 	}
 	sha := inHistory[0]
@@ -395,10 +391,10 @@ func lastReviewed(ctx context.Context, marks []string, head, requestBase, cwd st
 		}
 	}
 	if sha == requestBase {
-		logx.Logf("--since-last: метка %s совпадает с базой реквеста — разбирается весь реквест", git.Short(sha))
+		logx.Logf("--since-last: метка %s совпадает с базой реквеста, проверяется весь реквест", git.Short(sha))
 		return ""
 	}
-	logx.Logf("--since-last: только изменения после прошлого прогона %s", git.Short(sha))
+	logx.Logf("--since-last: только изменения после прошлого ревью %s", git.Short(sha))
 	return sha
 }
 
@@ -413,11 +409,8 @@ type TaskArgs struct {
 	SinceMarks   []string
 }
 
-// ComputeTaskChanges — изменения задачи: то, чего ещё нет ни в одной из
-// исключённых ревизий (целевая ветка MR и --exclude). Работа автора — коммиты,
-// разрешения конфликтов и правки поверх влитых веток — это то, что голова
-// добавляет к слиянию этих ревизий. --since-last добавляет ещё одну базу —
-// метку прошлого прогона. Любая ошибка — *TaskChangesError.
+// ComputeTaskChanges — изменения задачи: то, что голова добавляет к слиянию исключённых
+// ревизий (целевая ветка MR, --exclude, метка --since-last). Любая ошибка — *TaskChangesError.
 func ComputeTaskChanges(ctx context.Context, a TaskArgs) (*TaskChanges, error) {
 	t, err := computeTaskChanges(ctx, a)
 	var tce *TaskChangesError
@@ -452,7 +445,7 @@ func computeTaskChanges(ctx context.Context, a TaskArgs) (*TaskChanges, error) {
 			since = lastReviewed(ctx, a.SinceMarks, a.Head, a.RequestBase, a.Cwd)
 		}
 		if since != "" {
-			bases = append(bases, Base{"прошлый прогон", since})
+			bases = append(bases, Base{"прошлое ревью", since})
 		}
 		var err error
 		if baseSha, conflicted, err = virtualBase(ctx, bases, a.RequestBase, a.Cwd); err != nil {

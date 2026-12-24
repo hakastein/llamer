@@ -1,5 +1,4 @@
-// Package runenv — окружение прогона: окружение процесса, проверка входа, временный каталог с каталогом команд
-// этапа и драйверы этапов.
+// Package runenv — переменные окружения, временный каталог и драйверы этапов.
 package runenv
 
 import (
@@ -17,7 +16,7 @@ import (
 	"github.com/hakastein/smith/skills"
 )
 
-// InputError — вход прогона не годится для разбора: причину читает человек, а не стек.
+// InputError — ошибка входных данных: пользователь видит только Message.
 type InputError struct{ Message string }
 
 func (e *InputError) Error() string { return e.Message }
@@ -44,17 +43,15 @@ func Resolve(cwd, path string) string {
 	return filepath.Join(cwd, path)
 }
 
-// NotReady — отказ начать прогон из-за пробелов окружения.
 func NotReady(gaps []drivers.Gap) error {
 	lines := make([]string, len(gaps))
 	for i, g := range gaps {
 		lines[i] = "- " + g.Message
 	}
-	return &InputError{"прогон не начат — окружение не готово:\n" + strings.Join(lines, "\n")}
+	return &InputError{"ревью не запущено, окружение не готово:\n" + strings.Join(lines, "\n")}
 }
 
-// Env — окружение прогона и его временный каталог: приватные конфиги драйверов
-// с копией кредов, пакет, каталог команд этапа — после прогона не должно остаться ничего.
+// Env владеет временным каталогом Tmp. В нём лежат копии учётных данных: Close обязателен.
 type Env struct {
 	Vars  map[string]string
 	Order []string
@@ -64,7 +61,7 @@ type Env struct {
 	Bin string
 }
 
-// Open — временный каталог прогона с пустым каталогом команд этапа.
+// Open создаёт временный каталог с пустым каталогом команд этапа.
 func Open(vars map[string]string, order []string) (*Env, error) {
 	tmp, err := os.MkdirTemp("", "llamer-run-")
 	if err != nil {
@@ -87,9 +84,7 @@ func (e *Env) Close() error {
 	return nil
 }
 
-// Wrapper — обёртка name в каталоге команд этапа: бинарник, что ведёт прогон,
-// с аргументами args. Пишется на каждый прогон: одноимённая команда в PATH
-// этапа могла бы оказаться чужой.
+// Wrapper пишет в каталог команд этапа скрипт name, который вызывает текущий бинарник с аргументами args.
 func (e *Env) Wrapper(name string, args ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -107,7 +102,7 @@ func (e *Env) Wrapper(name string, args ...string) error {
 	return os.Chmod(path, 0o755)
 }
 
-// Router создаёт роутер прогона по графу graph и проверке готовности ready; скиллы skillNames из
+// Router создаёт роутер по графу graph и проверке готовности ready; скиллы skillNames из
 // library копируются в <runPath>/stage-plugin.
 func (e *Env) Router(graph *router.Graph, ready *router.Readiness, library *skills.Library, skillNames []string, runPath string) (*router.Router, error) {
 	setup := drivers.Setup{Env: e.Vars, EnvOrder: e.Order, StageBin: e.Bin, Tmp: e.Tmp, Logger: logx.Logger}

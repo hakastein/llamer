@@ -1,4 +1,4 @@
-// Package review — прогон ревью: проверка окружения, вход, материалы, этапы и доставка результата.
+// Package review — запуск ревью: проверка окружения, вход, материалы, этапы и доставка результата.
 package review
 
 import (
@@ -59,14 +59,12 @@ func gitlabGaps(o *Options, env map[string]string) []gap {
 	if ref, err := gitlab.ParseRef(o.MR, env); err != nil {
 		gaps = append(gaps, gap{ID: "mr-ref", Message: err.Error()})
 	} else if ref.URL == "" {
-		gaps = append(gaps, gap{ID: "gitlab-url", Message: "адрес GitLab неизвестен: дай ссылку на MR целиком или задай " + strings.Join(gitlab.URLEnv, " или ")})
+		gaps = append(gaps, gap{ID: "gitlab-url", Message: "адрес GitLab неизвестен: передайте полную ссылку на MR или задайте " + strings.Join(gitlab.URLEnv, " или ")})
 	}
 	return gaps
 }
 
-// checkReadiness — проверяет только своё: git, драйверы этапов и их вход, токен
-// GitLab при GitLab-входе и наличие скиллов. Софт скиллов, навигацию и docker
-// готовит запускающий. Любой пробел останавливает прогон.
+// checkReadiness — пробелы окружения: git, конфиг, драйверы и их вход, токен GitLab, наличие скиллов.
 func checkReadiness(ctx context.Context, cwd string, o *Options, factories map[string]drivers.Factory, env map[string]string) (*ready, error) {
 	root, err := git.RepoRoot(ctx, cwd)
 	if err != nil {
@@ -144,7 +142,7 @@ func loadPrices(ctx context.Context, source string) prices.Catalog {
 		catalog, err = prices.Load(source)
 	}
 	if err != nil {
-		logx.Log("цены моделей не загружены (" + err.Error() + "): цена этапов неизвестна")
+		logx.Log("цены моделей не загружены (" + err.Error() + "), цена этапов неизвестна")
 		return nil
 	}
 	return catalog
@@ -199,7 +197,7 @@ func (r *run) review() (bool, error) {
 	defer t.close()
 
 	scope, err := materials.PlanReviewScope(r.ctx, req, t.path, r.options.SinceLast)
-	// Прерванный прогон результата не выдаёт: отказ git от отмены — не срыв разбора.
+	// Отмена ctx тоже приходит ошибкой git.
 	if r.ctx.Err() != nil {
 		return false, r.ctx.Err()
 	}
@@ -215,7 +213,7 @@ func (r *run) review() (bool, error) {
 		return false, nil
 	}
 	if scope.NothingOwn {
-		logx.Log("разбирать нечего: голова не добавляет изменений к базе — этапы не поднимаются")
+		logx.Log("изменений нет: голова ничего не добавляет к базе, этапы не запускаются")
 		delivery.DeliverNothingOwn(scope.Task, req.HeadSha())
 		return true, nil
 	}
@@ -249,9 +247,9 @@ func (r *run) review() (bool, error) {
 
 	if !outcome.OK() {
 		detail := "оценщик не отдал вердикт: неизвестна глубина разбора"
-		logx.Log("прогон не удался: " + detail)
+		logx.Log("ревью не выполнено: " + detail)
 		if found := len(outcome.Journal.Surviving()); found > 0 {
-			logx.Logf("найдено до срыва: %d — остались в журнале прогона", found)
+			logx.Logf("находок до срыва: %d, сохранены в журнале запуска", found)
 		}
 		f := report.Failure{Reason: "other", Detail: detail}
 		if outcome.Failure != nil {
@@ -276,7 +274,7 @@ func (r *run) review() (bool, error) {
 		logx.Log(notice)
 	}
 	for _, g := range shortfall.Gaps {
-		logx.Log("недостача: " + g)
+		logx.Log("ревью неполное: " + g)
 	}
 	report.LogCost(r.artifacts.Path, outcome.Records, logx.SinceStart())
 	// Сорванный этап — неполное ревью, даже если отчёт доставлен.
@@ -320,7 +318,7 @@ func Main(ctx context.Context, options *Options, factories map[string]drivers.Fa
 	if err != nil {
 		return false, err
 	}
-	logx.Log("артефакты прогона: " + runArtifacts.Path)
+	logx.Log("артефакты запуска: " + runArtifacts.Path)
 	env, err := runenv.Open(vars, order)
 	if err != nil {
 		return false, err
@@ -331,10 +329,10 @@ func Main(ctx context.Context, options *Options, factories map[string]drivers.Fa
 		once.Do(func() {
 			cleanErr = env.Close()
 			if err := runArtifacts.RedactJournals(); err != nil {
-				cleanErr = errors.Join(cleanErr, fmt.Errorf("журналы прогона не вымараны: %w", err))
-				logx.Logf("журналы прогона не вымараны (%s) — в артефактах могут остаться секреты", err)
+				cleanErr = errors.Join(cleanErr, fmt.Errorf("журналы запуска не вымараны: %w", err))
+				logx.Logf("журналы запуска не вымараны (%s) — в артефактах могут остаться секреты", err)
 			}
-			logx.Log("артефакты прогона: " + runArtifacts.Path)
+			logx.Log("артефакты запуска: " + runArtifacts.Path)
 		})
 	}
 	defer cleanUp()

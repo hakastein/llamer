@@ -825,7 +825,7 @@ func TestDriverArgsAndBrief(t *testing.T) {
 			},
 		},
 		"stages": map[string]any{
-			"logic":   map[string]any{"allow": []string{"rg", "php -l"}, "skills": map[string]any{"onDemand": []string{"backend"}}},
+			"logic":   map[string]any{"timeout": "40m", "allow": []string{"rg", "php -l"}, "skills": map[string]any{"onDemand": []string{"backend"}}},
 			"quality": map[string]any{"driver": "codex-1"},
 			"skeptic": map[string]any{"driver": "codex-1", "level": 6},
 			"docs":    map[string]any{"task": "Check docs.", "paths": []string{"src/**"}},
@@ -880,6 +880,7 @@ func TestDriverArgsAndBrief(t *testing.T) {
 	assert.Equal(t, []string{"reviewing-business-logic", "backend"}, logicCall.Args.Skills)
 	assert.Equal(t, "c-3", logicCall.Args.Model)
 	assert.Equal(t, "e3", logicCall.Args.Effort)
+	assert.Equal(t, 40*time.Minute, logicCall.Args.Timeout)
 	assert.Equal(t, tk.Shared, logicCall.Args.SystemPromptFile)
 	assert.True(t, logicCall.Args.ProjectInstructions)
 	assert.Equal(t, tk.Materials.Cwd, logicCall.Args.Cwd)
@@ -890,6 +891,7 @@ func TestDriverArgsAndBrief(t *testing.T) {
 	qualityCall := codexDrv.callOf("quality")
 	require.NotNil(t, qualityCall)
 	assert.Equal(t, "g-2", qualityCall.Args.Model)
+	assert.Equal(t, 20*time.Minute, qualityCall.Args.Timeout)
 	assert.True(t, qualityCall.Args.ProjectInstructions)
 	assert.NotContains(t, qualityCall.Args.Prompt, "UNIQUE-TASK-MARKER-9876")
 	assert.Contains(t, qualityCall.Args.Prompt, "$reviewing-code-quality")

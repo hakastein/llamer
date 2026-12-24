@@ -514,7 +514,7 @@ func dupe(v values, c *Context) (Result, error) {
 		return Result{}, domain.Refuse("находка #%d уже помечена повтором #%d", id, duplicate.DuplicateOf)
 	}
 	if original.DuplicateOf != 0 {
-		return Result{}, domain.Refuse("#%d сама помечена повтором #%d: в --of ставится оставляемая находка, а не другой повтор — вероятно, это #%d",
+		return Result{}, domain.Refuse("#%d сама помечена повтором #%d: в --of ставится оставляемая находка, вероятно, это #%d",
 			of, original.DuplicateOf, original.DuplicateOf)
 	}
 	return Result{Events: []domain.Event{&domain.Dupe{ID: id, Of: of, Reason: v.str("reason")}}}, nil
@@ -536,7 +536,7 @@ func resolve(v values, c *Context) (Result, error) {
 		for _, item := range c.brief.Threads {
 			open = append(open, item.ID+" — "+item.At)
 		}
-		return Result{}, domain.Refuse("треда «%s» среди открытых тредов прогона нет. Открытые:\n%s", v.str("id"), strings.Join(open, "\n"))
+		return Result{}, domain.Refuse("треда «%s» среди открытых тредов запуска нет. Открытые:\n%s", v.str("id"), strings.Join(open, "\n"))
 	}
 	return Result{Events: []domain.Event{&domain.Resolve{ID: t.ID, Place: t.At, Reason: v.str("reason")}}, Confirmation: " " + t.At}, nil
 }
