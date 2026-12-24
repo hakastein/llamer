@@ -1,0 +1,38 @@
+name: Ошибка
+description: LLaMer работает неправильно
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Что произошло
+      description: Фактическое и ожидаемое поведение.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести
+      description: Команда запуска и .llamer.json без секретов.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Лог
+      description: Вывод stderr. Удалите код и данные, которые нельзя публиковать.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Версия LLaMer
+      description: Тег релиза или коммит.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Окружение
+      description: ОС, версия git, CLI агента и его версия.
+    validations:
+      required: true

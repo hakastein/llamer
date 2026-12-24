@@ -3,7 +3,7 @@ name: llamer
 description: Use when reviewing changes with LLaMer — uncommitted, staged, unpushed, a branch, a commit range or a merge request.
 ---
 
-`llamer` runs an agentic review of a set of changes and prints the result as one YAML document on stdout; the log goes to stderr. It finds nothing by itself: what to review, from where and against which task comes in arguments.
+`llamer` runs an agentic review of a set of changes and prints the result as one YAML document on stdout; the log goes to stderr. What to review, from where and against which task comes in arguments. The repository needs a `.llamer.json` in its root.
 
 | What to review | Arguments |
 |---|---|
@@ -23,13 +23,17 @@ description: Use when reviewing changes with LLaMer — uncommitted, staged, unp
 
 ## Personal config
 
-`.llamer.local.json` next to `.llamer.json` (or next to the `--config` file) is a JSON Merge Patch over it: objects merge, arrays and values replace, `null` removes a key. It stays out of the repository. Only `claude` installed, every stage on it, cheaper:
+`.llamer.local.json` next to `.llamer.json` (or next to the `--config` file) is a JSON Merge Patch over it: objects merge, arrays and values replace, `null` removes a key. A `drivers.<name>` node that carries `type` replaces the project's node as a whole. The file stays out of the repository. Only `claude` installed, every stage on it, `logic` cheaper:
 
 ```json
-{ "driver": "claude", "stages": { "logic": { "drivers": null, "level": 2 }, "quality": { "drivers": null } } }
+{
+  "driver": "claude",
+  "drivers": { "claude": { "type": "claude" } },
+  "stages": { "logic": { "driver": null, "level": 2 }, "quality": { "driver": null } }
+}
 ```
 
-`null` drops a stage's own `drivers`, so the stage falls back to the root `driver`. `level` is a rung number up to the top of the shortest ladder among the stage's drivers, or `"assessed"` (depth chosen by the assessor); a lower number is a cheaper model. A ladder `drivers.<name>.levels` has any number of rungs; the assessor's scale is the shortest ladder among the drivers of `"assessed"` stages, so a higher rung of a longer ladder goes only to a stage with an explicit `level`.
+`null` drops a stage's own `driver`, so the stage falls back to the root `driver`; do this for every stage that sets one. `level` is a rung number up to the top of the shortest ladder among the profiles of the stage's route, or `"assessed"` (depth chosen by the assessor); a lower number is a cheaper model. A ladder `drivers.<name>.levels` has any number of rungs; the assessor's scale is the shortest ladder among the profiles of `"assessed"` stages, so a higher rung of a longer ladder goes only to a stage with an explicit `level`.
 
 ## The result
 
@@ -38,13 +42,13 @@ description: Use when reviewing changes with LLaMer — uncommitted, staged, unp
 | `ok` | `false` — the run broke: `failure.reason`, `failure.text`; exit code 1 |
 | `findings[]` | `file`, `line`, `lineEnd`, `deleted` (`true` — old side of the diff), `severity` (`minor`/`major`/`critical`), `text`, `suggestion`, `stage`, `driver` |
 | `assessment` | `nature`, `risk`, `level`, `reason`; `null` when there was nothing to review |
-| `summaries[]` | each reviewing stage's conclusion |
+| `summaries[]` | conclusions of `logic` and the project's own stages |
 | `resolvedThreads[]` | with `--mr`: threads the run would close and why |
-| `gaps[]` | what the run did not cover: failed or stopped stages, findings left unchecked; any gap makes exit code 1 |
-| `notices[]` | a stage instance that failed while its stage ran on another driver: reported, the run still passes |
+| `gaps[]` | what the run did not cover: failed or stopped stages, findings left unchecked. A failed stage makes exit code 1; a stopped stage or an unchecked finding leaves it 0, so read `gaps` on success too |
+| `notices[]` | `parallel` branches that failed while their stage completed on another branch; the exit code stays 0 |
 | `cost` | `usd`, tokens, duration |
-| `limits` | subscription limits per driver, also on failure: `windows` (`five_hour`, `seven_day`) with `usedPercent` and `resetsAt` (unix seconds), `status` `allowed`/`allowed_warning`/`rejected`, `reason`; a driver that reported nothing is absent |
-| `stages[]` | `name`, `model`, `ok`, `usd`, `resume` |
+| `limits` | subscription limits per profile, also on failure: `windows` (`five_hour`, `seven_day`) with `usedPercent` and `resetsAt` (unix seconds), `status` `allowed`/`allowed_warning`/`rejected`, `reason`; a profile that reported nothing is absent |
+| `stages[]` | `name`, `driver`, `model`, `effort`, `ok`, `reason`, `usd`, `resume` |
 | `report` | `report.md`, the same for a human |
 | `artifacts` | the run directory: prompts, journals, `task.diff`, sessions |
 
