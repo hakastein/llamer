@@ -3,27 +3,29 @@ name: refuting-review-findings
 description: Use when passing verdicts on already-recorded MR review findings
 ---
 
-# Вердикт по находке
+# Verdict on a finding
 
-## Обзор
+## Overview
 
-Находку опровергает только код, из которого следует обратное её утверждению.
-Нет такого кода — находка устояла.
+Only code that implies the opposite of a finding's claim refutes the finding.
+No such code — the finding stands.
 
-## Что опровергает
+## What Refutes
 
-Вот вызов, вот условие выше, вот проверка в предке.
+Here is the call, here is the condition above it, here is the check in the
+ancestor.
 
-Находка, которая противоречит сама себе или просит автора что-то проверить
-вместо утверждения, опровергается: содержания в ней нет.
+A finding that contradicts itself, or asks the author to check something
+instead of making a claim, is refuted: it has no substance.
 
-## Вес
+## Severity
 
-Считай по шкале, на которой находка написана: поведение — по последствию для
-данных и пользователя, качество — по цене будущей правки.
+Judge on the scale the finding was written on: behaviour — by the consequence
+for the data and the user, quality — by the cost of a future edit.
 
-## Частые ошибки
+## Common Mistakes
 
-- «Это придирка», «код работает», «читаемость не повод» — задачу этапа, написавшего
-  находку, ты не судишь, это не опровержения.
-- «Ничего не ломается» — вес качественной находки этим не снижается.
+- "This is a nitpick", "the code works", "readability is no reason" — the task
+  of the stage that wrote the finding is not yours to judge; these are not
+  refutations.
+- "Nothing breaks" — this does not lower the severity of a quality finding.
