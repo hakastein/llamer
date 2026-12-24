@@ -1,46 +1,47 @@
 ---
 name: reviewing-code-quality
-description: Используй, когда по диффу, ветке или merge request'у нужен разбор инженерного качества прод-кода
+description: Use when a diff, a branch or a merge request needs a review of the engineering quality of its production code
 ---
 
-# Ревью качества кода
+# Reviewing code quality
 
-## Обзор
+## Overview
 
-Мерило — цена сопровождения: сколько времени следующий читатель потратит на этот
-код и в скольких местах ошибётся, когда будет его менять.
+The measure is the cost of maintenance: how much time the next reader will spend
+on this code, and in how many places they will go wrong when changing it.
 
-Класс или функция понятны без внешнего контекста. Если без него не понять, что
-в них происходит, — это дефект самого файла.
+A class or a function is clear without outside context. If what happens in it
+cannot be understood without that context, the defect is in the file itself.
 
-## Что судится
+## What Is Judged
 
-Архитектура: SRP, OCP, LSP, ISP, DIP; направление зависимостей и границы слоёв;
-временная связанность; границы транзакции и ACID; соразмерность абстракции числу
-потребителей. Архитектурный дефект — major, даже когда код работает.
+Architecture: SRP, OCP, LSP, ISP, DIP; the direction of dependencies and layer
+boundaries; temporal coupling; transaction boundaries and ACID; an abstraction
+proportionate to the number of its consumers. An architectural defect is major
+even when the code works.
 
-У класса с полем-состоянием назови, какие его публичные методы обязаны идти по
-порядку.
+For a class with a state field, name which of its public methods must be called
+in order.
 
-Простота: функция принимает то, что использует, и возвращает одно; значение
-вычисляется там, где применяется, и передаётся по имени. Класс заводится под
-состояние с поведением — класс без состояния это функции, которым приделали
-`new`. Мешок (объект, который собирают в одном месте, чтобы разобрать в другом),
-фабрика, реестр, сентинел, «умное» значение — каждое требует обоснования; без
-него это слой, который читателю надо пройти насквозь. Обёртка, только
-передающая вызов дальше, — находка сама по себе.
+Simplicity: a function takes what it uses and returns one thing; a value is
+computed where it is applied and passed by name. A class is introduced for state
+with behaviour; a stateless class is a set of functions that needs a `new`. A
+parameter bag (an object assembled in one place and unpacked in another), a
+factory, a registry, a sentinel, a "smart" value — each needs a justification;
+without one it is needless indirection. A pass-through wrapper is a finding in
+itself.
 
-Остальное качество: обращения за данными внутри цикла, поток управления и
-вложенность, контракты между классами, нейминг, копипаста.
+Also: data access inside a loop, control flow and nesting,
+contracts between classes, naming, copy-paste.
 
-## Что не твоё
+## What Is Not Yours
 
-Статический анализатор проекта (PHPStan, Rector, ESLint и т. п.) уже пишет про
-типы, недостижимый код, несуществующие методы, устаревшее API. Форматирование
-чинит форматтер. Тесты, докблоки
-и бизнес-правила разбирают другие этапы.
+The project's static analyser (PHPStan, Rector, ESLint and the like) already
+reports types, unreachable code, non-existent methods, deprecated API.
+Formatting is fixed by the formatter. Tests, docblocks and business rules are
+reviewed by other stages.
 
-Граница: на зафиксированном в baseline легаси анализатор молчит
-(`phpstan-baseline.neon`, `eslint-suppressions.json` и аналоги; анализатор,
-который смотрит только дифф, легаси вне диффа не видит).
-Трогает правка такой код — он снова твой.
+The boundary: the analyser is silent on legacy code recorded in a baseline
+(`phpstan-baseline.neon`, `eslint-suppressions.json` and their counterparts; an
+analyser that looks only at the diff does not see legacy code outside it).
+When the change touches such code, it is yours again.

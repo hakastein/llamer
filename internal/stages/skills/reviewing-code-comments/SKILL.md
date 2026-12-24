@@ -1,111 +1,112 @@
 ---
 name: reviewing-code-comments
-description: Используй, когда разбираешь комментарии и докблоки в диффе, ветке или merge request'е
+description: Use when reviewing comments and docblocks in a diff, a branch or a merge request
 ---
 
-# Ревью комментариев в коде
+# Reviewing code comments
 
-## Обзор
+## Overview
 
-По умолчанию комментарий не нужен. Сомневаешься — находка.
+By default a comment is not needed. If in doubt, it is a finding.
 
-Исключений два:
+There are two exceptions:
 
-- комментарий объясняет то, чего не видно из кода и имён;
-- докблок описывает публичный API.
+- the comment explains what the code and the names do not show;
+- the docblock describes a public API.
 
-## Комментарий в коде
+## A Comment in the Code
 
-Нужен, если объясняет:
+It is needed if it explains:
 
-- почему сделано так, а не очевидным способом;
-- скрытый побочный эффект вызова;
-- странность внешней системы или данных, под которую написан код;
-- неочевидный алгоритм.
+- why it is done this way and not the obvious way;
+- a hidden side effect of a call;
+- a quirk of an external system or data that the code is written around;
+- a non-obvious algorithm.
 
-Длина — 1–3 строки.
+Its length is 1–3 lines.
 
-Плохо, пересказывает условие:
+Bad, restates the condition:
 
 ```
-// Проверяем адрес
+// Check the URL
 if url == "" || url.startsWith("$") {
     return null
 }
 ```
 
-Хорошо, объясняет, откуда в адресе `$`:
+Good, explains where the `$` in the URL comes from:
 
 ```
-// Незаданную переменную раннер подставляет её собственным именем со знаком
-// доллара, а не пустой строкой.
+// The runner substitutes an unset variable with its own name and a dollar sign,
+// not with an empty string.
 if url == "" || url.startsWith("$") {
     return null
 }
 ```
 
-## Докблок публичного API
+## A Public API Docblock
 
-Публичный API — экспортируемые функции и классы библиотеки, SDK или модуля,
-эндпоинты сервиса. На `public`-методы, которые вызываются только внутри модуля,
-действуют правила для комментария в коде.
+A public API is the exported functions and classes of a library, an SDK or a
+module, and the endpoints of a service. `public` methods called only inside the
+module follow the rules for a comment in the code.
 
-Ориентир — стандартная библиотека или хороший SDK: метод можно правильно вызвать
-по докблоку, не читая реализацию. Первая строка — что делает метод. Дальше то,
-чего нет в сигнатуре, даже если это видно из тела:
+The benchmark is a standard library or a good SDK: the method can be called
+correctly from its docblock, without reading the implementation. The first line
+says what the method does. Then comes what the signature does not say, even if
+the body shows it:
 
-- единицы измерения и допустимые значения;
-- граничные случаи;
-- ошибки и как их обрабатывать;
-- идемпотентность и потокобезопасность;
-- кто закрывает ресурс;
-- пример, если вызов неочевиден.
+- units of measurement and allowed values;
+- edge cases;
+- errors and how to handle them;
+- idempotency and thread safety;
+- who closes the resource;
+- an example, if the call is not obvious.
 
-Лимита строк нет.
+There is no line limit.
 
-Плохо, повторяет сигнатуру:
+Bad, repeats the signature:
 
 ```
-// Выполняет списание.
+// Performs a charge.
 //
-// order — заказ
-// amount — сумма
-// key — ключ
-// Возвращает платёж.
+// order — the order
+// amount — the amount
+// key — the key
+// Returns a payment.
 public charge(order, amount, key) -> Payment
 ```
 
-Хорошо:
+Good:
 
 ```
-// Списывает деньги с карты, привязанной к заказу, и возвращает проведённый
-// платёж.
+// Charges the card linked to the order and returns the completed payment.
 //
-// amount — в минимальных единицах валюты заказа: 1050 — это 10,50.
+// amount — in minor units of the order currency: 1050 is 10.50.
 //
-// key — ключ идемпотентности: повтор с тем же ключом в течение суток
-// возвращает первый платёж.
+// key — idempotency key: a repeat with the same key within 24 hours returns
+// the first payment.
 //
-// Ошибки:
-//   CardDeclined — банк отказал, нужна другая карта.
-//   Timeout — исход неизвестен, повторите вызов с тем же key.
+// Errors:
+//   CardDeclined — the bank refused, another card is needed.
+//   Timeout — the outcome is unknown, repeat the call with the same key.
 //
-// Пример:
+// Example:
 //   payment = charge(order, 1050, key: order.id)
 public charge(order, amount, key) -> Payment
 ```
 
-Плохой докблок публичного API перепиши, а не удаляй. Факты бери из кода.
+Rewrite a bad public API docblock instead of deleting it. Take the facts from the
+code.
 
-## Частые ошибки
+## Common Mistakes
 
-- пересказ кода: «Возвращаем результат» над `return`, «Проходим по элементам»
-  над циклом;
-- пустой заголовок: повторяет сигнатуру функции или имя переменной;
-- банальность: общеизвестный факт о языке или библиотеке;
-- размытость: «для корректной работы», «чтобы всё работало правильно»;
-- отрицание: перечисляет, чего код не делает — «процесс на компанию не
-  переключается», «без загрузки в хранилище». Для публичного API ограничения
-  указывать можно: «не потокобезопасен»;
-- история правки: номер задачи, ссылка на реквест, «добавлено по просьбе»,
-  обоснование для ревьюера. Этому место в описании реквеста.
+- restating the code: "Return the result" above a `return`, "Iterate over the
+  items" above a loop;
+- an empty header: repeats the function signature or the variable name;
+- trivia: a well-known fact about the language or a library;
+- vagueness: "for correct operation", "so that everything works properly";
+- negation: lists what the code does not do — "does not switch the process to the
+  company", "without uploading to storage". For a public API, stating limitations
+  is fine: "not thread-safe";
+- edit history: a task number, a link to the request, "added at the request of",
+  a justification for the reviewer. That belongs in the request description.

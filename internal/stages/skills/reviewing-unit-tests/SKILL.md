@@ -1,49 +1,49 @@
 ---
 name: reviewing-unit-tests
-description: Используй, когда разбираешь уже написанные юнит-тесты — файл, каталог тестов или дифф с тестами
+description: Use when reviewing unit tests that are already written — a file, a test directory or a diff with tests
 ---
 
-# Ревью юнит-тестов
+# Reviewing unit tests
 
-## Обзор
+## Overview
 
-Тест должен падать тогда и только тогда, когда сломалось поведение. Проверь
-каждый кейс:
+A test must fail if and only if behaviour is broken. Check every case:
 
-1. Какая мутация прод-кода его уронит? Не можешь назвать — находка: тест ничего
-   не ловит.
-2. Какая правка уронит его, не меняя поведения? Можешь назвать — находка: тест
-   хрупкий.
+1. Which mutation of the production code makes it fail? If you cannot name one,
+   it is a finding: the test catches nothing.
+2. Which edit makes it fail without changing behaviour? If you can name one, it
+   is a finding: the test is brittle.
 
-## Тест ничего не ловит
+## A Test That Catches Nothing
 
-Ассерт проходит при любой реализации:
+The assertion passes with any implementation:
 
-- проверяет тип или непустоту вместо значения;
-- проверяет сумму, длину или количество вместо самих значений;
-- проверяет то, что вернул мок, а не то, что посчитал код.
+- it checks a type or non-emptiness instead of the value;
+- it checks a sum, a length or a count instead of the values themselves;
+- it checks what the mock returned, not what the code computed.
 
-## Хрупкий тест
+## A Brittle Test
 
-Ассерт дословно сверяет текст для человека: сообщение об ошибке, строку лога,
-справку, вывод команды, подпись в интерфейсе. Такой тест приходится править при
-каждом изменении формулировки.
+The assertion compares text meant for a human verbatim: an error message, a log
+line, help text, command output, an interface label. Such a test has to be edited
+every time the wording changes.
 
-В находке напиши, что проверять вместо текста:
+In the finding, say what to check instead of the text:
 
-- для ошибки — тип, код или поля;
-- для вывода — значение, которое посчитал код, без фразы вокруг него;
-- для снапшота всего вывода — конкретные значения, ради которых написан тест.
+- for an error — its type, code or fields;
+- for output — the value the code computed, without the phrase around it;
+- for a snapshot of the whole output — the specific values the test was written
+  for.
 
 ```
-// Плохо: падает при любой правке сообщения
-assert error.message == "Недостаточно средств: нужно 500, доступно 300"
+// Bad: fails on any edit of the message
+assert error.message == "Insufficient funds: 500 needed, 300 available"
 
-// Хорошо: падает, если неверны причина или сумма
+// Good: fails if the reason or the amount is wrong
 assert error is InsufficientFunds
 assert error.shortage == 200
 ```
 
-Сверять строку дословно правильно, если её парсит программа (протокол, формат
-файла, ключ JSON, код ошибки) или возвращает тестируемая функция
-(форматирование суммы, экранирование, slug).
+Comparing a string verbatim is right when a program parses it (a protocol, a file
+format, a JSON key, an error code) or when the function under test returns it
+(formatting an amount, escaping, a slug).

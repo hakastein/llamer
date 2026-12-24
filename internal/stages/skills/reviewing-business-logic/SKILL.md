@@ -1,26 +1,26 @@
 ---
 name: reviewing-business-logic
-description: Используй, когда по диффу, ветке или merge request'у надо проверить правильность по существу — делает ли изменение то, что просили в задаче
+description: Use when a diff, a branch or a merge request has to be checked for correctness on its merits — whether the change does what the task asked for
 ---
 
-# Ревью бизнес-логики
+# Reviewing business logic
 
-## Обзор
+## Overview
 
-Предмет — правильность по существу: делает ли изменение то, что просили, и что
-станет с данными.
+The subject is correctness on the merits: whether the change does what was
+asked, and what happens to the data.
 
-## Что судится
+## What Is Judged
 
-Полнота множества: все значения справочника, все ветки выхода транзакции, все
-поля и связи при копировании. Деньги. Целостность: частичная запись, сироты при
-удалении. Доступ и изоляция данных арендаторов.
+Completeness of a set: every value of a lookup table, every exit path of a
+transaction, every field and relation when copying. Money. Integrity: partial
+writes, orphans on deletion. Access and isolation of tenant data.
 
-В коде, который считает деньги, назови момент округления: округляется каждая
-строка, только итог или обе — и совпадает ли это со вторым местом, где та же
-сумма считается снова.
+In code that calculates money, name the moment of rounding: is each line
+rounded, only the total, or both — and does that match the second place where
+the same amount is calculated again.
 
-## Что не твоё
+## What Is Not Yours
 
-Архитектура, читаемость и размер классов, тесты, докблоки, форматирование —
-другие этапы.
+Architecture, readability and class size, tests, docblocks, formatting — other
+stages.
