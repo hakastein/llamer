@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/hakastein/llamer/internal/config"
@@ -281,7 +280,7 @@ func (s *Stage) Run(assessed int, journal *domain.State) (err error) {
 				Name: id, Model: lvl.Model, Effort: lvl.Effort, ProjectInstructions: s.projectMemory, Allow: s.allow(),
 				SystemPromptFile: shared, Prompt: prompt,
 				Env: []string{harness.BriefEnv + "=" + briefPath}, Skills: append(slices.Clone(s.settings.Skills.Always), s.settings.Skills.OnDemand...),
-				Cwd: m.Cwd, Timeout: 20 * time.Minute, SessionDir: s.tk.Artifacts.SessionDir(id),
+				Cwd: m.Cwd, Timeout: s.settings.Timeout, SessionDir: s.tk.Artifacts.SessionDir(id),
 				// Ревью читает дерево целиком и зовёт команды проекта из allow: строгая песочница его этапам тесна.
 				Sandbox: drivers.Sandbox{ReadOnlyCLI: true},
 			}, telemetry)

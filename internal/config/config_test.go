@@ -671,3 +671,36 @@ func TestPricesSource(t *testing.T) {
 		})
 	}
 }
+
+func TestStageTimeout(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), ".llamer.json")
+
+	cfg, err := parseObj(t, minimalObj(nil), file, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 20*time.Minute, cfg.Stage("logic").Timeout)
+
+	cfg, err = parseObj(t, minimalObj(obj{
+		"timeout": "30m",
+		"stages": obj{
+			"assess":  obj{"timeout": "5m"},
+			"skeptic": obj{"timeout": "45m"},
+			"logic":   obj{"timeout": "1h30m"},
+			"docs":    obj{"task": "Review the docs.", "timeout": "90s"},
+		},
+	}), file, nil)
+	require.NoError(t, err)
+	for stage, want := range map[string]time.Duration{
+		"assess": 5 * time.Minute, "skeptic": 45 * time.Minute, "logic": 90 * time.Minute, "docs": 90 * time.Second, "quality": 30 * time.Minute,
+	} {
+		assert.Equal(t, want, cfg.Stage(stage).Timeout, stage)
+	}
+
+	for _, bad := range []any{"0s", "-5m", "20", "долго", 20} {
+		_, err := parseObj(t, minimalObj(obj{"timeout": bad}), file, nil)
+		var cfgErr *config.Error
+		assert.ErrorAs(t, err, &cfgErr, "timeout: %v", bad)
+		_, err = parseObj(t, minimalObj(obj{"stages": obj{"logic": obj{"timeout": bad}}}), file, nil)
+		assert.ErrorAs(t, err, &cfgErr, "stages.logic.timeout: %v", bad)
+	}
+}

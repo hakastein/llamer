@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
 	jsonpatch "github.com/evanphx/json-patch/v5"
@@ -29,7 +30,8 @@ const (
 	// LocalFile — личный конфиг рядом с конфигом проекта: накладывается на него, в репозиторий не идёт.
 	LocalFile = ".llamer.local.json"
 	// Assessed — уровень этапа «глубина от оценщика».
-	Assessed = 0
+	Assessed       = 0
+	defaultTimeout = 20 * time.Minute
 )
 
 // ServiceStages — служебные этапы: идут одним экземпляром.
@@ -131,6 +133,8 @@ type Stage struct {
 	Paths  []string
 	Level  int // номер или Assessed
 	Allow  []string
+	// Timeout — предел одной попытки этапа.
+	Timeout time.Duration
 	Prompt Prompt
 }
 
@@ -239,6 +243,7 @@ type (
 	rawConfig struct {
 		SkillPaths []string                  `json:"skillPaths"`
 		Allow      []string                  `json:"allow"`
+		Timeout    string                    `json:"timeout"`
 		Prompt     *rawPrompt                `json:"prompt"`
 		Driver     string                    `json:"driver"`
 		Drivers    map[string]*rawDriverNode `json:"drivers"`
@@ -260,13 +265,14 @@ type (
 		Require      string            `json:"require"`
 	}
 	rawStage struct {
-		Task   string     `json:"task"`
-		Driver string     `json:"driver"`
-		Skills *rawSkills `json:"skills"`
-		Level  any        `json:"level"` // «assessed» или номер
-		Paths  *[]string  `json:"paths"`
-		Allow  []string   `json:"allow"`
-		Prompt *rawPrompt `json:"prompt"`
+		Task    string     `json:"task"`
+		Driver  string     `json:"driver"`
+		Skills  *rawSkills `json:"skills"`
+		Level   any        `json:"level"` // «assessed» или номер
+		Timeout string     `json:"timeout"`
+		Paths   *[]string  `json:"paths"`
+		Allow   []string   `json:"allow"`
+		Prompt  *rawPrompt `json:"prompt"`
 	}
 	rawSkills struct {
 		Always   []string `json:"always"`
@@ -429,7 +435,19 @@ func prompt(raw *rawPrompt, base Prompt) Prompt {
 // ставит ошибке propertyNames место последнего проверенного ключа корня, а не родителя.
 var stageName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-func (r reader) stage(key string, raw *rawStage, base Prompt, defaultDriver string, graph *router.Graph, levels map[string][]Level) *Stage {
+// timeout — длительность в записи Go («30m», «1h30m»); пустая — fallback.
+func (r reader) timeout(path, text string, fallback time.Duration) time.Duration {
+	if text == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(text)
+	if err != nil || d <= 0 {
+		r.fail(path, "«"+text+"» не подходит: нужна положительная длительность, например 30m или 1h30m")
+	}
+	return d
+}
+
+func (r reader) stage(key string, raw *rawStage, base Prompt, timeout time.Duration, defaultDriver string, graph *router.Graph, levels map[string][]Level) *Stage {
 	path := "stages." + key
 	if !stageName.MatchString(key) {
 		r.fail(path, "имя этапа не подходит под "+stageName.String())
@@ -454,7 +472,8 @@ func (r reader) stage(key string, raw *rawStage, base Prompt, defaultDriver stri
 		}
 	}
 	s := &Stage{Key: key, Title: "the " + key + " stage", Task: raw.Task, Driver: driver, Paths: []string{},
-		Level: Assessed, Allow: raw.Allow, Prompt: prompt(raw.Prompt, base)}
+		Level: Assessed, Allow: raw.Allow, Prompt: prompt(raw.Prompt, base),
+		Timeout: r.timeout(path+".timeout", raw.Timeout, timeout)}
 	if s.Allow == nil {
 		s.Allow = []string{}
 	}
@@ -675,6 +694,7 @@ func Parse(data []byte, order []string, file string, factories router.Factories,
 	}
 
 	base := prompt(raw.Prompt, Prompt{})
+	timeout := r.timeout("timeout", raw.Timeout, defaultTimeout)
 	var keys []string
 	for _, b := range builtins {
 		keys = append(keys, b.key)
@@ -687,7 +707,7 @@ func Parse(data []byte, order []string, file string, factories router.Factories,
 	}
 	var stages []*Stage
 	for _, key := range keys {
-		stages = append(stages, r.stage(key, raw.Stages[key], base, raw.Driver, graph, levels))
+		stages = append(stages, r.stage(key, raw.Stages[key], base, timeout, raw.Driver, graph, levels))
 	}
 	skillPaths := make([]string, len(raw.SkillPaths))
 	for i, p := range raw.SkillPaths {
