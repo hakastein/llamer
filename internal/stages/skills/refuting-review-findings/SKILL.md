@@ -12,11 +12,11 @@ No such code — the finding stands.
 
 ## What Refutes
 
-Here is the call, here is the condition above it, here is the check in the
-ancestor.
+Cite the code that disproves the claim: a call site, a preceding guard
+condition, a check in a parent class.
 
 A finding that contradicts itself, or asks the author to check something
-instead of making a claim, is refuted: it has no substance.
+instead of making a claim, is refuted: it asserts no defect.
 
 ## Severity
 

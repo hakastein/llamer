@@ -102,8 +102,8 @@ code.
 
 - restating the code: "Return the result" above a `return`, "Iterate over the
   items" above a loop;
-- an empty heading: repeats the function signature or the variable name;
-- a banality: a well-known fact about the language or a library;
+- an empty header: repeats the function signature or the variable name;
+- trivia: a well-known fact about the language or a library;
 - vagueness: "for correct operation", "so that everything works properly";
 - negation: lists what the code does not do — "does not switch the process to the
   company", "without uploading to storage". For a public API, stating limitations

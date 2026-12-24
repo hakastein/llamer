@@ -25,13 +25,13 @@ in order.
 
 Simplicity: a function takes what it uses and returns one thing; a value is
 computed where it is applied and passed by name. A class is introduced for state
-with behaviour — a class without state is functions with a `new` bolted on. A bag
-(an object assembled in one place to be taken apart in another), a factory, a
-registry, a sentinel, a "smart" value — each needs a justification; without one
-it is a layer the reader has to walk through. A wrapper that only passes the call
-on is a finding in itself.
+with behaviour; a stateless class is a set of functions that needs a `new`. A
+parameter bag (an object assembled in one place and unpacked in another), a
+factory, a registry, a sentinel, a "smart" value — each needs a justification;
+without one it is needless indirection. A pass-through wrapper is a finding in
+itself.
 
-The rest of quality: data access inside a loop, control flow and nesting,
+Also: data access inside a loop, control flow and nesting,
 contracts between classes, naming, copy-paste.
 
 ## What Is Not Yours
