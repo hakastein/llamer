@@ -330,7 +330,7 @@ var commentSyntax = func() map[string]func(string) bool {
 	for _, ext := range strings.Fields("js mjs cjs jsx ts tsx go java kt c h cpp hpp cs swift rs scala dart proto css scss less") {
 		m[ext] = cLike
 	}
-	// `#[` в PHP — атрибут, а не комментарий.
+	// `#[` в PHP — атрибут.
 	m["php"] = func(s string) bool { return cLike(s) || (hash(s) && !strings.HasPrefix(s, "#[")) }
 	for _, ext := range []string{"vue", "html"} {
 		m[ext] = func(s string) bool { return cLike(s) || markup(s) }

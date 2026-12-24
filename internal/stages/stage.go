@@ -21,7 +21,7 @@ import (
 	"github.com/hakastein/smith/skills"
 )
 
-// Toolkit — то, чем этапы прогона пользуются сообща.
+// Toolkit — зависимости, общие для всех этапов.
 type Toolkit struct {
 	Context   context.Context
 	Artifacts *artifacts.Run
@@ -37,9 +37,7 @@ type Toolkit struct {
 // findingCommands — пять команд записи находок нужны одинаково всем, кто их пишет.
 var findingCommands = []string{"finding", "amend", "batch", "list", "blame"}
 
-// Stage — экземпляр этапа прогона на маршруте: свой промпт, уровень на
-// лестнице выбранного профиля и набор команд харнесса. Общаются этапы только
-// журналом прогона.
+// Stage — экземпляр этапа на маршруте. Этапы обмениваются данными только через журнал.
 type Stage struct {
 	tk              *Toolkit
 	settings        *config.Stage
@@ -223,7 +221,7 @@ func (s *Stage) Run(assessed int, journal *domain.State) (err error) {
 	}()
 	m := s.tk.Materials
 	if !s.applies(m, journal) {
-		logx.Logf("этап «%s» не поднимается: %s", s.Name(), s.skipReason)
+		logx.Logf("этап «%s» пропущен: %s", s.Name(), s.skipReason)
 		return nil
 	}
 	if s.tk.Readiness != nil {
@@ -270,7 +268,7 @@ func (s *Stage) Run(assessed int, journal *domain.State) (err error) {
 				return nil, err
 			}
 			promptPath := s.tk.Artifacts.SavePrompt(display, prompt)
-			logx.Logf("этап «%s» пошёл: %s, уровень %d (%s/%s), промпт %d символов → %s", display, p.Name, level, lvl.Model, lvl.Effort, utf8.RuneCountInString(prompt), promptPath)
+			logx.Logf("этап «%s» запущен: %s, уровень %d (%s/%s), промпт %d символов → %s", display, p.Name, level, lvl.Model, lvl.Effort, utf8.RuneCountInString(prompt), promptPath)
 			telemetry := agent.NewTelemetry(display, s.commands, s.settings.Skills.Always, m.Cwd, s.tk.Artifacts.OpenStream(display), logx.Logger)
 			go func() {
 				<-telemetry.Responding()
@@ -371,7 +369,7 @@ func NewAssess(tk *Toolkit) *Stage {
 	return s
 }
 
-// NewThreads — треды: сверяет наши открытые треды прошлых прогонов с текущим кодом.
+// NewThreads — этап, который сверяет открытые треды LLaMer с текущим кодом.
 func NewThreads(tk *Toolkit) *Stage {
 	settings := tk.Config.Stage("threads")
 	s := newStage(tk, settings, settings.Driver)
@@ -379,7 +377,7 @@ func NewThreads(tk *Toolkit) *Stage {
 	s.commands = withBase("resolve", "thread", "list", "batch", "blame")
 	s.threads = true
 	s.applies = func(m *materials.Materials, _ *domain.State) bool { return len(m.OpenThreads()) > 0 }
-	s.skipReason = "наших открытых тредов нет"
+	s.skipReason = "нет открытых тредов LLaMer"
 	s.values = func(m *materials.Materials, _ *domain.State) map[string]string {
 		var items []string
 		for _, t := range m.OpenThreads() {
@@ -465,7 +463,7 @@ func NewDedupe(tk *Toolkit) *Stage {
 	s.name = "дедупликация"
 	s.commands = withBase("dupe", "list", "batch", "blame")
 	s.applies = func(_ *materials.Materials, j *domain.State) bool { return len(j.Findings) > 1 }
-	s.skipReason = "находок меньше двух — дублировать нечему"
+	s.skipReason = "находок меньше двух"
 	s.values = func(_ *materials.Materials, j *domain.State) map[string]string {
 		return map[string]string{"STAGES": FormatStages(tk.Config), "FINDINGS": formatFindings(plain(j.Findings))}
 	}

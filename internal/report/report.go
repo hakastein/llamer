@@ -1,4 +1,4 @@
-// Package report — что прогон произвёл, и его доставка: отчёт и YAML-результат
+// Package report — результат запуска и его доставка: отчёт и YAML-результат
 // или публикация в GitLab.
 package report
 
@@ -99,7 +99,7 @@ func ScopeBlock(task *materials.TaskChanges) string {
 	if len(task.Excluded) > 0 {
 		kind := "чужие"
 		if task.Since != "" {
-			kind = "чужие или уже разобранные прошлым прогоном"
+			kind = "чужие или уже проверенные прошлым ревью"
 		}
 		parts = append(parts, "", "Отсеяно как "+kind+" изменения: "+files(len(task.Excluded))+" диффа реквеста.", "",
 			"<details><summary>Отсеянные файлы</summary>", "")
@@ -111,28 +111,25 @@ func ScopeBlock(task *materials.TaskChanges) string {
 	return strings.Join(append(parts, "", "</details>"), "\n")
 }
 
-// NothingOwnText — почему ревью пропущено: с `--since-last` пусто может быть и в дельте после прошлого прогона.
+// NothingOwnText — причина пропуска ревью для человека.
 func NothingOwnText(task *materials.TaskChanges) string {
 	if task.Since != "" {
-		return "Новых своих изменений после прошлого прогона нет. Ревью пропущено."
+		return "После прошлого ревью новых изменений нет. Ревью пропущено."
 	}
-	return "Разбирать нечего: голова не добавляет изменений к базе разбора. Ревью пропущено."
+	return "Изменений нет: голова ничего не добавляет к базе. Ревью пропущено."
 }
 
-// nothingOwnNote — изменения без своего кода: этапы не поднимаются, но
-// молчание ревьюера читалось бы как сбой.
 func nothingOwnNote(task *materials.TaskChanges, markSha string) string {
 	return gitlab.WithRevisionMark(gitlab.StatusMarker+"\n_"+NothingOwnText(task)+"_\n\n"+ScopeBlock(task), markSha)
 }
 
-// Shortfall — недостача прогона: в отчёт, автору и в счёт сорванных этапов.
+// Shortfall — чего ревью не проверило: Gaps — в отчёт, Author — в сводку MR, Notices на код выхода не влияют.
 type Shortfall struct {
 	Gaps, Author, Notices []string
 	Failed                int
 }
 
-// collectShortfall — сорванный экземпляр этапа, чей этап отработал в другой
-// ветке, — не недостача: разбор этапа есть. О нём сообщается, прогон не проваливается.
+// Срыв ветки, чей этап отработал в другой ветке, попадает в Notices.
 func collectShortfall(state *domain.State, unpublished []*domain.Finding, done map[string]bool) Shortfall {
 	s := Shortfall{Gaps: []string{}, Author: []string{}, Notices: []string{}}
 	for _, stop := range state.Stopped {
@@ -166,7 +163,7 @@ func collectShortfall(state *domain.State, unpublished []*domain.Finding, done m
 		s.Gaps = append(s.Gaps, "вердикта оценщика в журнале нет")
 	}
 	if state.SkippedLines > 0 {
-		s.Gaps = append(s.Gaps, fmt.Sprintf("битых строк журнала: %d — столько записей потеряно", state.SkippedLines))
+		s.Gaps = append(s.Gaps, fmt.Sprintf("повреждённых строк журнала: %d, эти записи потеряны", state.SkippedLines))
 	}
 	if len(unpublished) > 0 {
 		places := make([]string, len(unpublished))
@@ -197,8 +194,7 @@ func summaryComment(summaries []*domain.Summary, gaps []string) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// CollectDropped — снятое дедупликатором и скептиком в реквест не едет: это
-// единственный след, по которому видно, не перестарались ли они.
+// CollectDropped — строки лога о находках, снятых дедупликацией и скептиком.
 func CollectDropped(findings []*domain.Finding) []string {
 	var lines, duplicates, refuted []string
 	for _, f := range findings {
@@ -217,8 +213,6 @@ func CollectDropped(findings []*domain.Finding) []string {
 	return lines
 }
 
-// Review — что прогон произвёл: данные, ни сети, ни печати. Оба доставщика
-// читают одно и то же, поэтому расходиться в текстах им нечем.
 type Review struct {
 	Journal   *domain.State
 	Materials *materials.Materials
@@ -265,7 +259,7 @@ func (r *Review) doSplit() {
 	seen := map[string]bool{}
 	for _, f := range r.Journal.Surviving() {
 		if seen[f.Key()] {
-			r.repeats = append(r.repeats, "находка "+f.At()+" уже есть в этом прогоне — дословный повтор снят")
+			r.repeats = append(r.repeats, "находка "+f.At()+": дословный повтор снят")
 			continue
 		}
 		seen[f.Key()] = true
@@ -288,8 +282,7 @@ func (r *Review) Status(unpublished []*domain.Finding) string {
 		status = fmt.Sprintf("_Ревью выполнено, %d %s опубликовать не удалось — см. сводку._", n, PluralRu(n, "замечание", "замечания", "замечаний"))
 	}
 	stats := runStats(r.Stages, r.ElapsedMs)
-	// Метка статуса — точка отсчёта `--since-last`: с сорванным или прекращённым
-	// этапом или неопубликованными находками она дала бы следующему прогону пропустить неразобранное.
+	// Метка — точка отсчёта `--since-last`: при неполном ревью она скрыла бы непроверенные изменения.
 	mark := ""
 	if len(unpublished) == 0 && r.Shortfall(unpublished).Failed == 0 && len(r.Journal.Stopped) == 0 {
 		mark = r.MarkSha
@@ -305,7 +298,6 @@ func formatDuration(ms int64) string {
 	return fmt.Sprintf("%d мин %d с", s/60, s%60)
 }
 
-// runStats — токены и время по этапам: по ним видно, что разбор не был пустым.
 func runStats(stages []*cost.Stage, elapsedMs int64) string {
 	var tokens int64
 	approx := ""
@@ -319,7 +311,7 @@ func runStats(stages []*cost.Stage, elapsedMs int64) string {
 		rows = append(rows, fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s |", r.Name, r.Model, r.Effort, formatDuration(s.Outcome.DurationMs), r.Turns, r.Tokens, r.Context))
 	}
 	lines := []string{
-		fmt.Sprintf("Разбор занял %s, потрачено %s%s токенов.", formatDuration(elapsedMs), approx, number(tokens)),
+		fmt.Sprintf("Время ревью: %s, токенов: %s%s.", formatDuration(elapsedMs), approx, number(tokens)),
 		"", "<details><summary>По этапам</summary>", "",
 		"| Этап | Модель | Усилие | Время | Ходы | Токены | Размер контекста |",
 		"|---|---|---|---|---|---|---|",

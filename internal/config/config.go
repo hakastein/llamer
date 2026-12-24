@@ -102,8 +102,7 @@ var defaultLevels = map[string][]Level{
 	},
 }
 
-// loginVars — переменные входа драйвера по его типу: незаданная `${VAR}` в них
-// даёт пробел профиля `config-env`, а не молчаливое отбрасывание переменной.
+// Незаданная `${VAR}` в переменной входа даёт пробел профиля `config-env`.
 var loginVars = map[string][]string{
 	"claude":      {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"},
 	"codex":       {"CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"},
@@ -120,7 +119,7 @@ var pathVars = map[string][]string{
 // Skills — скиллы этапа: always — метод, onDemand — по выбору агента.
 type Skills struct{ Always, OnDemand []string }
 
-// Prompt — строки задания, которые знает проект, а не движок; пустая строка — не задано.
+// Prompt — строки задания из конфига проекта; пустая строка — не задано.
 type Prompt struct{ Protocol, Plan string }
 
 // Stage — этап конфига.
@@ -133,12 +132,11 @@ type Stage struct {
 	Paths  []string
 	Level  int // номер или Assessed
 	Allow  []string
+	Prompt Prompt
 	// Timeout — предел одной попытки этапа.
 	Timeout time.Duration
-	Prompt Prompt
 }
 
-// Config — проверенный конфиг прогона.
 type Config struct {
 	Source     string
 	SkillPaths []string
@@ -214,9 +212,7 @@ type Error struct{ Message string }
 
 func (e *Error) Error() string { return e.Message }
 
-// Строение конфига — в схеме: опечатка в ключе иначе молча выключала бы то,
-// что человек думал включить. Команда `allow` — слова без метасимволов
-// оболочки: разрешение префиксное, и `;` или `|` в нём разрешили бы цепочку чего угодно.
+// `allow` в схеме — слова без метасимволов оболочки: разрешение префиксное, `;` и `|` разрешили бы любую цепочку.
 //
 //go:embed schema.json
 var schemaText []byte
@@ -243,11 +239,11 @@ type (
 	rawConfig struct {
 		SkillPaths []string                  `json:"skillPaths"`
 		Allow      []string                  `json:"allow"`
-		Timeout    string                    `json:"timeout"`
 		Prompt     *rawPrompt                `json:"prompt"`
 		Driver     string                    `json:"driver"`
 		Drivers    map[string]*rawDriverNode `json:"drivers"`
 		Prices     string                    `json:"prices"`
+		Timeout    string                    `json:"timeout"`
 		Stages     map[string]*rawStage      `json:"stages"`
 	}
 	rawPrompt struct {
@@ -414,10 +410,7 @@ func (r reader) driverNode(name string, raw *rawDriverNode, factories router.Fac
 	}
 }
 
-// prompt — строки задания, которые знает проект, а не движок: `protocol`
-// дописывается в «How This Run Works», `plan` заменяет план по умолчанию
-// (поиск по тексту). Так проект говорит этапу о навигации, которую сам поднял
-// и разрешил в `allow`. `prompt` этапа перекрывает общий по ключам.
+// prompt — `prompt` этапа поверх общего, по ключам.
 func prompt(raw *rawPrompt, base Prompt) Prompt {
 	if raw != nil && raw.Protocol != nil {
 		base.Protocol = *raw.Protocol
@@ -432,7 +425,7 @@ func prompt(raw *rawPrompt, base Prompt) Prompt {
 // уровень, `allow` и `prompt`, разбирающему — ещё маски; свой этап несёт задачу
 // и маски путей. Встроенные скиллы этапа идут в always: убрать их конфигом нельзя.
 // stageName — имя своего этапа и узла `drivers`. Не в схеме: jsonschema v6.0.3
-// ставит ошибке propertyNames место последнего проверенного ключа корня, а не родителя.
+// ставит ошибке propertyNames место последнего проверенного ключа корня.
 var stageName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // timeout — длительность в записи Go («30m», «1h30m»); пустая — fallback.
@@ -466,7 +459,7 @@ func (r reader) stage(key string, raw *rawStage, base Prompt, timeout time.Durat
 	if slices.Contains(ServiceStages, key) {
 		if _, _, ok := graph.Branches(driver); ok {
 			if raw.Driver == "" {
-				r.fail(path+".driver", "служебный этап не может идти на parallel-маршруте «"+driver+"» из корневого driver — задай этапу свой driver")
+				r.fail(path+".driver", "служебный этап не может идти на parallel-маршруте «"+driver+"» из корневого driver, задайте этапу свой driver")
 			}
 			r.fail(path+".driver", "служебный этап не может идти на parallel-маршруте «"+driver+"»")
 		}
@@ -501,7 +494,7 @@ func (r reader) stage(key string, raw *rawStage, base Prompt, timeout time.Durat
 		s.Level = Assessed
 	}
 	if s.Level > top {
-		r.fail(path+".level", fmt.Sprintf("встроенный уровень %d выше лестницы драйвера: %s", s.Level, levelChoices(key, top)))
+		r.fail(path+".level", fmt.Sprintf("встроенный уровень %d выше последнего уровня драйвера: %s", s.Level, levelChoices(key, top)))
 	}
 	if raw.Paths != nil {
 		s.Paths = *raw.Paths
@@ -642,8 +635,7 @@ func schemaError(e *jsonschema.ValidationError) []string {
 	return []string{path + message}
 }
 
-// Parse — конфиг проекта. Каждый ключ проверяется до прогона: незнакомое
-// останавливает его, а не выключает молча то, что человек думал включить.
+// Parse — конфиг проекта. Каждый ключ проверяется до запуска, неизвестный ключ — ошибка.
 // order — ключи `stages` в порядке файла: свои этапы идут в нём.
 func Parse(data []byte, order []string, file string, factories router.Factories, env map[string]string, source string) (config *Config, err error) {
 	defer caught(&err)
@@ -811,7 +803,7 @@ func mergeLocal(data, patch []byte) ([]byte, error) {
 // Load — конфиг проекта с наложенным `.llamer.local.json` из того же каталога; проверяется итог.
 func Load(file string, factories router.Factories, env map[string]string) (*Config, error) {
 	if _, err := os.Stat(file); err != nil {
-		return nil, &Error{"конфиг " + file + " не найден — положи " + File + " в корень проекта или передай --config"}
+		return nil, &Error{"конфиг " + file + " не найден: создайте " + File + " в корне проекта или передайте --config"}
 	}
 	local := filepath.Join(filepath.Dir(file), LocalFile)
 	data, err := readJSON(file)

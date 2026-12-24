@@ -25,7 +25,6 @@ func resolveRevision(ctx context.Context, rev, flag, cwd string) (string, error)
 	return sha, nil
 }
 
-// request — вход прогона: MR в GitLab или ревизии репозитория.
 type request interface {
 	materials.Request
 	Label() string
@@ -56,7 +55,7 @@ func openGitlab(ctx context.Context, ref string, env map[string]string, cwd stri
 	}
 	logx.Logf("MR !%s «%s» (%s → %s)", r.IID, info.Title, info.SourceBranch, info.TargetBranch)
 	if info.DiffRefs.BaseSha == "" || info.DiffRefs.HeadSha == "" {
-		return nil, &runenv.InputError{Message: "у MR !" + r.IID + " нет diff_refs — разбирать нечего"}
+		return nil, &runenv.InputError{Message: "у MR !" + r.IID + " нет diff_refs, проверять нечего"}
 	}
 	excludes := append([]string{"origin/" + info.TargetBranch}, exclude...)
 	if _, err := resolveRevision(ctx, excludes[0], "целевая ветка MR", cwd); err != nil {
@@ -85,7 +84,7 @@ func (g *gitlabRequest) Label() string {
 func (g *gitlabRequest) RequestDiff(ctx context.Context, cwd string) (*materials.Diff, error) {
 	files, err := g.mr.MergeDiff()
 	if err != nil {
-		logx.Log("дифф у GitLab не спросился (" + strings.Split(err.Error(), "\n")[0] + ") — считаем локально от базы MR")
+		logx.Log("дифф из GitLab не получен (" + strings.Split(err.Error(), "\n")[0] + "), считается локально от базы MR")
 		return materials.OverRange(ctx, g.BaseSha(), []string{g.BaseSha(), g.HeadSha()}, cwd)
 	}
 	logx.Logf("дифф реквеста от GitLab: %d файлов", len(files))
@@ -221,22 +220,20 @@ type tree struct {
 	close func()
 }
 
-// openTree — рабочая копия годится, если стоит на голове; иначе голова
-// выкладывается отдельным worktree во временный каталог (объекты общие с
-// основным `.git`) и убирается после прогона.
+// openTree — рабочая копия, если она стоит на голове, иначе временный worktree головы.
 func openTree(ctx context.Context, r request, root string) (*tree, error) {
 	if head, err := git.CurrentHead(ctx, root); r.workTree() || (err == nil && head == r.HeadSha()) {
 		return &tree{root, func() {}}, nil
 	}
 	if _, ok := git.Try(ctx, []string{"cat-file", "-e", r.HeadSha() + "^{commit}"}, root); !ok {
-		return nil, &runenv.InputError{Message: "коммита " + git.Short(r.HeadSha()) + " в репозитории нет — сделай git fetch"}
+		return nil, &runenv.InputError{Message: "коммита " + git.Short(r.HeadSha()) + " в репозитории нет, выполните git fetch"}
 	}
 	path, err := os.MkdirTemp("", "llamer-tree-")
 	if err != nil {
 		return nil, err
 	}
-	// Уборка — и после отмены прогона: без своего контекста. Прерванный
-	// worktree add оставляет запись заблокированной — её снимает второй --force.
+	// Уборка идёт и после отмены ctx. Прерванный worktree add оставляет запись
+	// заблокированной, её снимает второй --force.
 	t := &tree{path, func() {
 		args := []string{"worktree", "remove", "--force", "--force", path}
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {

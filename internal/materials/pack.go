@@ -78,10 +78,8 @@ func formatThreads(threads []Thread) string {
 	return ThreadRules + "\n\n" + strings.Join(items, "\n")
 }
 
-// Pack — пакет контекста. Общая часть — дифф и треды — у всех этапов прогона
-// одна, байт в байт: драйвер ставит её в начало контекста этапа, и этап той же
-// модели читает её из кэша, записанного первым этапом. Часть этапа — текст
-// задачи — идёт в задание этапа.
+// Pack — пакет контекста. Общая часть (дифф и треды) у всех этапов совпадает побайтно
+// и стоит в начале контекста: этапы одной модели читают её из кэша промпта.
 type Pack struct {
 	diff    string
 	folded  int // сколько удалённых файлов в диффе свёрнуто в заглушки
@@ -279,7 +277,6 @@ func lineRangeEnd(p *gl.NotePosition) int64 {
 	return p.LineRange.EndRange.NewLine
 }
 
-// Materials — материалы прогона.
 type Materials struct {
 	Diff        *Diff
 	Signals     Signals
@@ -323,7 +320,7 @@ func (m *Materials) OpenThreads() []Thread {
 	return out
 }
 
-// SharedPack — дифф и треды, одни на все этапы прогона.
+// SharedPack — часть пакета, общая для всех этапов.
 func (m *Materials) SharedPack() string { return m.pack.Shared() }
 
 // RenderPack — часть пакета, своя у этапа.

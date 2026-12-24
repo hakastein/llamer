@@ -24,7 +24,6 @@ type Meta struct {
 // Header — общие поля события: их заполняет тот, кто пишет журнал.
 func (m *Meta) Header() *Meta { return m }
 
-// Event — событие журнала прогона.
 type Event interface {
 	Kind() string
 	Header() *Meta
@@ -103,8 +102,8 @@ type Stop struct {
 	Reason string `json:"reason"`
 }
 
-// StageFailed — процесс этапа мог умереть, не успев сказать ни слова. Без
-// этой строки «этап не отработал» неотличимо от «этап отработал и промолчал».
+// StageFailed — срыв этапа. Отличает сорванный этап от этапа без находок:
+// процесс мог завершиться до первой записи в журнал.
 // RateLimit — сведения о лимитах из потока драйвера как есть.
 type StageFailed struct {
 	Meta
@@ -145,8 +144,8 @@ func decodeEvent(line []byte) (Event, error) {
 	return e, json.Unmarshal(line, e)
 }
 
-// EncodeEvent — строка журнала; длиннее предела — отказ: длину текста выбрал
-// агент, и чинится это укорачиванием команды, а не остановкой прогона.
+// EncodeEvent — строка журнала; длиннее предела — отказ: агент
+// повторяет вызов с более коротким текстом.
 func EncodeEvent(e Event) (string, error) {
 	e.Header().Type = e.Kind()
 	line, err := json.Marshal(e)
@@ -182,8 +181,7 @@ func readEvents(file string) ([]Event, int) {
 	return events, broken
 }
 
-// Journal — журнал одного этапа: один файл по ключу этапа. Каталог прогона
-// складывают из таких файлов; свёртка всего прогона — ReadRunState.
+// Journal — журнал одного этапа. Состояние всего запуска собирает ReadRunState.
 type Journal struct {
 	Dir  string
 	file string
@@ -244,8 +242,7 @@ func stateFrom(events []Event, broken int) *State {
 	return s
 }
 
-// Apply — единственная дверь для записи: знание «как событие меняет
-// состояние» принадлежит состоянию, а не командам харнесса.
+// Apply — единственное место, где событие меняет состояние.
 func (s *State) Apply(event Event) {
 	switch e := event.(type) {
 	case *FindingEvent:
@@ -316,7 +313,7 @@ func (s *State) Kept() []*Finding {
 
 func (s *State) FindingByID(id int) *Finding { return s.byID[id] }
 
-// HideStages — состояние без находок этих этапов; номера остальных — сквозные по прогону, как были.
+// HideStages — состояние без находок этих этапов; номера остальных находок не меняются.
 func (s *State) HideStages(stages []string) *State {
 	var kept []*Finding
 	s.byID = map[int]*Finding{}
@@ -334,9 +331,8 @@ func (s *State) HideStages(stages []string) *State {
 // stageOrder — порядок имён этапов при равном времени записи: пунктуация раньше букв.
 func stageOrder(e Event) string { return strings.ReplaceAll(e.Header().Stage, "·", "\x01") }
 
-// foldEvents — состояние из событий, сложенных по времени записи. Порядок по
-// `at`, а не по имени файла: номер находки фиксируется на свёртке и
-// используется в `verdict --id`, сортировка по имени перенумеровала бы уже выданные id.
+// foldEvents — состояние из событий, сложенных по времени записи. Порядок
+// по `at` сохраняет уже выданные номера находок: они используются в `verdict --id`.
 func foldEvents(events []Event, broken int) *State {
 	sort.SliceStable(events, func(i, j int) bool {
 		a, b := events[i].Header().At, events[j].Header().At
@@ -384,5 +380,5 @@ func latestAt(dir string) int64 {
 	return latest
 }
 
-// ReadRunState — состояние прогона из всех журналов каталога.
+// ReadRunState — состояние запуска из всех журналов каталога dir.
 func ReadRunState(dir string) *State { return foldEvents(readDirEvents(dir)) }

@@ -27,7 +27,7 @@ const (
 	ResultFile = "result.yaml"
 )
 
-// Failure — срыв прогона: причина, лимит подписки при rate_limit и подробность.
+// Failure — срыв запуска; ResetsAt задан при rate_limit.
 type Failure struct {
 	Reason   string
 	ResetsAt *int64
@@ -37,20 +37,20 @@ type Failure struct {
 const rateLimitHead = "Ревью не выполнено: исчерпан лимит подписки драйвера."
 
 var failureTexts = map[string]string{
-	"rate_limit": rateLimitHead + " Нужен перезапуск после того, как откроется следующее окно.",
-	"auth":       "Ревью не выполнено: авторизация драйвера недействительна — её чинит тот, кто запускает.",
+	"rate_limit": rateLimitHead + " Перезапустите ревью после сброса лимита.",
+	"auth":       "Ревью не выполнено: учётные данные драйвера недействительны. Обновите их и перезапустите ревью.",
 	"timeout": "Ревью не выполнено: этап не уложился в лимит времени и был остановлен." +
-		" Найденное до остановки осталось в артефактах прогона — перезапусти его.",
-	"died": "Ревью не выполнено: процесс этапа завершился, не отдав итог." +
-		" Найденное до этого осталось в артефактах прогона — перезапусти его.",
+		" Записанные находки сохранены в артефактах запуска. Перезапустите ревью.",
+	"died": "Ревью не выполнено: процесс этапа завершился без результата." +
+		" Записанные находки сохранены в артефактах запуска. Перезапустите ревью.",
 	"scope": "Ревью не выполнено: не удалось отделить изменения задачи от чужих.",
-	"other": "Ревью не выполнено из-за сбоя прогона.",
+	"other": "Ревью не выполнено из-за внутренней ошибки.",
 }
 
 func FailureComment(f Failure) string {
 	var text string
 	if f.Reason == "rate_limit" && f.ResetsAt != nil && *f.ResetsAt != 0 {
-		text = rateLimitHead + " Окно откроется " + formatResetTime(*f.ResetsAt) + " — после этого прогон нужно перезапустить."
+		text = rateLimitHead + " Лимит сбросится " + formatResetTime(*f.ResetsAt) + ". После этого перезапустите ревью."
 	} else {
 		key := f.Reason
 		if strings.HasPrefix(key, "killed:") {
@@ -74,14 +74,13 @@ type Request interface {
 	Label() string
 }
 
-// Delivery — доставщик результата прогона.
 type Delivery interface {
 	Deliver(r *Review) (unpublished []*domain.Finding, failures []string)
 	DeliverNothingOwn(task *materials.TaskChanges, markSha string) []string
 	DeliverFailure(f Failure, stages []*cost.Stage) []string
 }
 
-// Результат прогона v3: поля и их порядок — контракт с запустившим агентом.
+// Поля и их порядок — контракт с вызывающим; версия — Version.
 type (
 	header struct {
 		Version int    `yaml:"version"`
@@ -126,7 +125,6 @@ type (
 		Level  int    `yaml:"level"`
 		Reason string `yaml:"reason"`
 	}
-	// findingResult — находка в результате: то, что читает запустивший прогон агент.
 	findingResult struct {
 		ID             int              `yaml:"id"`
 		Stage          string           `yaml:"stage"`
@@ -188,20 +186,18 @@ func findingBlock(f *domain.Finding, index int) string {
 	}
 	lines := []string{fmt.Sprintf("### %d. `%s` [%s] — этап %s", index+1, f.At(), f.Severity, stage), "", f.Text}
 	if f.SeverityReason != "" {
-		lines = append(lines, "", "Вес: "+f.SeverityReason)
+		lines = append(lines, "", "Обоснование важности: "+f.SeverityReason)
 	}
 	if f.Suggestion != nil {
 		lines = append(lines, "", "Предлагаемая замена:", "", "```", *f.Suggestion, "```")
 	}
 	if f.Trace != nil && *f.Trace != "" {
-		lines = append(lines, "", "След: "+*f.Trace)
+		lines = append(lines, "", "Рассуждение: "+*f.Trace)
 	}
 	return strings.Join(lines, "\n")
 }
 
-// ReportDelivery — выход по умолчанию: YAML-результат в stdout и `result.yaml`,
-// `report.md` из тех же данных — в артефактах прогона. Результат читает
-// запустивший прогон агент, поэтому stdout несёт только его, а весь лог идёт в stderr.
+// ReportDelivery пишет YAML-результат в stdout и `result.yaml`, отчёт для человека — в `report.md`.
 type ReportDelivery struct {
 	Request   Request
 	Artifacts *artifacts.Run
@@ -256,7 +252,7 @@ func must(err error) {
 func (d *ReportDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
 	findings, assessment := r.Findings(), r.Assessment()
 	shortfall := r.Shortfall(nil)
-	parts := []string{d.title(), "База `" + git.Short(r.BaseSha()) + "`, голова `" + git.Short(d.Request.HeadSha()) + "`. Артефакты прогона: " + d.Artifacts.Path}
+	parts := []string{d.title(), "База `" + git.Short(r.BaseSha()) + "`, голова `" + git.Short(d.Request.HeadSha()) + "`. Артефакты запуска: " + d.Artifacts.Path}
 	if note := r.RiskNote(); note != "" {
 		parts = append(parts, "## Заметка о рисках\n\n"+note)
 	}
@@ -281,7 +277,7 @@ func (d *ReportDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
 		parts = append(parts, "## Сводка\n\n"+summary)
 	}
 	if len(shortfall.Gaps) > 0 {
-		parts = append(parts, "## Недостача\n\n"+bulleted(shortfall.Gaps))
+		parts = append(parts, "## Ревью неполное\n\n"+bulleted(shortfall.Gaps))
 	}
 	var sessions []string
 	for _, s := range r.Stages {
@@ -326,7 +322,6 @@ func (d *ReportDelivery) DeliverNothingOwn(task *materials.TaskChanges, _ string
 	return nil
 }
 
-// DeliverFailure — сорванный прогон — тот случай, когда лимиты подписки интереснее всего: они в результате и здесь.
 func (d *ReportDelivery) DeliverFailure(f Failure, stages []*cost.Stage) []string {
 	text := FailureComment(f)
 	must(d.emit(d.title()+"\n\n"+text, func(h header, p places) any {
@@ -370,7 +365,7 @@ func (d *GitlabDelivery) attempt(label string, call func() error) bool {
 	entry := label + ": " + err.Error()
 	d.failed = append(d.failed, entry)
 	logx.Log(entry)
-	// Каталог артефактов недоступен — терять из-за этого прогон незачем: отказ уже в логе и в итоге.
+	// Ошибка записи не срывает публикацию: отказ уже есть в логе.
 	if f, err := os.OpenFile(filepath.Join(d.RunPath, "publish-errors.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o666); err == nil {
 		f.WriteString(redact.Secrets(entry) + "\n")
 		f.Close()
@@ -481,9 +476,9 @@ func (d *GitlabDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
 }
 
 func (d *GitlabDelivery) DeliverNothingOwn(task *materials.TaskChanges, markSha string) []string {
-	// Пустая дельта после прошлого прогона: его статус в MR остаётся в силе, новая заметка — шум.
+	// Изменений после прошлого ревью нет: его статус в MR остаётся в силе.
 	if task.Since != "" {
-		logx.Log("после прошлого прогона " + git.Short(task.Since) + " новых своих изменений нет — в MR ничего не публикуется")
+		logx.Log("после прошлого ревью " + git.Short(task.Since) + " новых изменений нет, в MR ничего не публикуется")
 		return d.failed
 	}
 	d.attempt("заметку о пропуске ревью опубликовать не удалось", func() error { return d.MR.PostNote(nothingOwnNote(task, markSha)) })

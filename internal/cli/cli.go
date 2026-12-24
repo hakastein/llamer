@@ -1,4 +1,4 @@
-// Package cli — команда llamer: разбор аргументов, вызов прогона ревью, скрытая подкоманда этапа.
+// Package cli — команда llamer: разбор аргументов, запуск ревью, скрытая подкоманда этапа.
 package cli
 
 import (
@@ -20,28 +20,28 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const Help = `llamer — агентное ревью изменений: оценка, разбирающие этапы, дедупликация, скептик.
+const Help = `llamer — агентное ревью изменений: оценка, этапы ревью, дедупликация, скептик.
 
-Что разбирается:
+Что ревьюить:
   --mr <url|project!iid>      merge request в GitLab (нужен GITLAB_TOKEN; для project!iid — GITLAB_URL);
                               исключается целевая ветка MR — origin/<целевая> должна быть в репозитории
   --head <ревизия|worktree|index>
-                              голова разбора: ревизия, рабочее дерево с неотслеживаемыми или индекс
-  --base <ревизия>            разбор ровно от этой ревизии
-  --exclude <ревизия>         всё, что достижимо из ревизии, в разбор не идёт; повторяемый, с --base не сочетается
+                              голова: ревизия, рабочее дерево с неотслеживаемыми или индекс
+  --base <ревизия>            база: дифф от этой ревизии до головы
+  --exclude <ревизия>         исключить всё, что достижимо из ревизии; повторяемый, с --base не сочетается
   --task <файл>               текст задачи: этапы сверяют с ним реализацию
 
 Без --mr нужны --head и ровно одно из --base или --exclude; с --mr --head и --base не задаются.
 
 Выход:
-  по умолчанию                YAML-результат в stdout и в .llamer/<прогон>/result.yaml, отчёт report.md рядом
+  по умолчанию                YAML-результат в stdout и в .llamer/<запуск>/result.yaml, отчёт report.md рядом
   --publish gitlab            треды, заметка о рисках, сводка и статус в MR (только с --mr)
   --dry-run                   ничего не публиковать: отчёт вместо --publish (только с --mr)
-  --since-last                только изменения после прошлого прогона LLaMer в MR (только с --mr)
+  --since-last                только изменения после прошлого ревью LLaMer в MR (только с --mr)
 
 Прочее:
   --config <файл>             конфиг вместо .llamer.json в корне репозитория; .llamer.local.json рядом с ним накладывается
-  --preflight                 проверить окружение и напечатать YAML пробелов, прогон не начинать
+  --preflight                 проверить окружение, напечатать пробелы в YAML и выйти
   -h, --help                  эта справка
 `
 
@@ -75,7 +75,7 @@ func check(o *review.Options, set func(string) bool) error {
 	return nil
 }
 
-// runMain — прогон body с отменой по SIGINT и SIGTERM; возвращает код выхода.
+// runMain — запуск body с отменой по SIGINT и SIGTERM; возвращает код выхода.
 func runMain(body func(ctx context.Context) (bool, error)) (code int) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -87,7 +87,7 @@ func runMain(body func(ctx context.Context) (bool, error)) (code int) {
 		select {
 		case sig := <-signals:
 			interrupted.Store(int32(sig.(syscall.Signal)))
-			logx.Logf("прогон прерван: %s — этапы остановлены", sig)
+			logx.Logf("запуск прерван: %s, этапы остановлены", sig)
 			cancel()
 		case <-ctx.Done():
 		}
@@ -120,7 +120,7 @@ func fail(message string) int {
 }
 
 // Execute — команда llamer со скрытой подкомандой харнесса: этап зовёт ровно
-// ту версию, что ведёт прогон. Возвращает код выхода.
+// ту же версию llamer. Возвращает код выхода.
 func Execute(argv []string, stdout io.Writer) int {
 	code := 0
 	o := &review.Options{}

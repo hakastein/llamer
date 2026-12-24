@@ -14,12 +14,11 @@ import (
 
 const revisionMark = "llamer-rev"
 
-// StatusMarker — начало заметки-статуса прогона: по ней `--since-last` ищет метку прошлого прогона.
+// StatusMarker открывает заметку-статус: по нему `--since-last` ищет метку прошлого ревью.
 const StatusMarker = "<!-- llamer-status -->"
 
-// EscapeDollarsOutsideCode — GitLab рендерит `$…$` как формулу KaTeX, и текст
-// с переменными превращается в кашу. Внутри кода (спанов и блоков) не трогаем:
-// там `$` и так не рендерится, а `\$` показался бы буквально.
+// EscapeDollarsOutsideCode экранирует `$` вне кода: GitLab рендерит `$…$` как формулу KaTeX.
+// В спанах и блоках кода формул нет, и `\$` вывелся бы как есть.
 func EscapeDollarsOutsideCode(text string) string {
 	source := []byte(text)
 	var code []textm.Segment
@@ -112,7 +111,7 @@ func UnanchoredBody(f *domain.Finding, markSha string) string {
 	if f.Deleted {
 		place += " (удалённые строки)"
 	}
-	parts := []string{place + " — замечание не встало на строки реквеста", EscapeDollarsOutsideCode(f.Text)}
+	parts := []string{place + " — замечание не удалось привязать к строкам реквеста", EscapeDollarsOutsideCode(f.Text)}
 	if f.Suggestion != nil {
 		parts = append(parts, "Предлагаемая замена:\n\n```\n"+*f.Suggestion+"\n```")
 	}

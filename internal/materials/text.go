@@ -167,7 +167,7 @@ func CollectRiskSignals(ctx context.Context, diff *Diff) (Signals, error) {
 				s.Configs = append(s.Configs, f)
 			}
 		}
-		// Сегмент пути, а не префикс от корня: тесты лежат и не под корневым tests/.
+		// Проверяется каждый сегмент пути: каталог tests бывает на любой глубине.
 		for _, p := range parts {
 			if p == "tests" {
 				s.HasTests = true
