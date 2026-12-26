@@ -12,14 +12,6 @@ import (
 	"github.com/hakastein/smith/skills"
 )
 
-// Причины срыва, которые назначает LLaMer; остальные приходят от драйвера.
-const (
-	ReasonNotReady   = "профиль не готов"
-	ReasonNoLevel    = "у профиля маршрута нет такого уровня"
-	ReasonLostWrites = "запись не дошла до журнала"
-	ReasonNoCommand  = "обязательная команда не вызвана"
-)
-
 // Runner выполняет запуски этапов агентами.
 type Runner struct {
 	Artifacts *artifacts.Run

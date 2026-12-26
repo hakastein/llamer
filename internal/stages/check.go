@@ -2,24 +2,12 @@ package stages
 
 import (
 	"context"
-	"time"
 
 	"github.com/hakastein/llamer/internal/config"
 	"github.com/hakastein/llamer/internal/workflow"
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/router"
 	"github.com/hakastein/smith/skills"
-)
-
-// DefaultTimeout — лимит времени этапа без своего.
-const DefaultTimeout = 20 * time.Minute
-
-// Пробелы, которые находит Check. У неготового профиля ID назначает драйвер.
-const (
-	GapRoute  = "route"
-	GapLevel  = "level"
-	GapSkills = "skills"
-	GapPrompt = "prompt"
 )
 
 // Readiness — итог проверки до запуска.
@@ -30,6 +18,7 @@ type Readiness struct {
 }
 
 // Check проверяет маршрут, уровень, скиллы и файлы промптов каждого объявленного этапа.
+// ID пробелов — route, level, skills, prompt; у неготового профиля ID назначает драйвер.
 func Check(ctx context.Context, w *workflow.Workflow, cfg *config.Config, library *skills.Library, vars map[string]string) *Readiness {
 	return &Readiness{}
 }

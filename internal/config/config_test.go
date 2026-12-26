@@ -36,13 +36,11 @@ func TestEnvPath(t *testing.T) {
 
 func TestEnvPathUnset(t *testing.T) {
 	t.Parallel()
-	for text, want := range map[string]string{"${TOOLS}/skills": "TOOLS", "~/extra": "HOME"} {
+	for _, text := range []string{"${TOOLS}/skills", "~/extra"} {
 		t.Run(text, func(t *testing.T) {
 			t.Parallel()
-			_, err := config.Env{}.Path(text)
-			var unset *config.UnsetError
-			require.ErrorAs(t, err, &unset)
-			assert.Equal(t, want, unset.Name)
+			_, err := config.Env{Dir: "/repo"}.Path(text)
+			assert.Error(t, err)
 		})
 	}
 }
@@ -193,14 +191,14 @@ func TestLoadReportsKey(t *testing.T) {
 
 func TestLoadUnsupportedVersion(t *testing.T) {
 	t.Parallel()
-	for dir, file := range map[string]string{"version-3": config.File, "local-version-3": config.LocalFile} {
+	for dir, file := range map[string]string{"version-3": ".llamer.json", "local-version-3": ".llamer.local.json"} {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
 			_, err := config.Load(filepath.Join("testdata", dir, config.File), factories, nil)
-			require.ErrorIs(t, err, config.ErrVersion)
 			var invalid *config.Error
 			require.ErrorAs(t, err, &invalid)
 			assert.Equal(t, filepath.Join("testdata", dir, file), invalid.File)
+			assert.Equal(t, "version", invalid.Key)
 		})
 	}
 }

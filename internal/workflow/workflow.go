@@ -2,7 +2,6 @@
 package workflow
 
 import (
-	"errors"
 	"time"
 
 	"github.com/hakastein/llamer/internal/harness"
@@ -41,10 +40,8 @@ type Instruction struct {
 // Datum — именованные данные для промпта. Text пуст, пока их не передали.
 type Datum struct{ Name, Description, Text string }
 
-var ErrUnknownData = errors.New("данные не объявлены")
-
 // InvalidError — объявление, с которым ревью не запустить. Field — его место: «stages[1].name».
-type InvalidError struct{ Field, Reason string }
+type InvalidError struct{ Field string }
 
 func (e *InvalidError) Error() string { return "" }
 
@@ -54,5 +51,5 @@ func (w *Workflow) Validate() error { return nil }
 // LevelOf — уровень этапа: свой, иначе общий; 0 — не задан ни один.
 func (w *Workflow) LevelOf(s *Stage) int { return 0 }
 
-// SetData задаёт текст объявленных данных; необъявленное имя — ErrUnknownData.
+// SetData задаёт текст объявленных данных. Ошибка на необъявленное имя перечисляет объявленные.
 func (w *Workflow) SetData(name, text string) error { return nil }

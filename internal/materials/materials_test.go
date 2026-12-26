@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bmatcuk/doublestar/v4"
 	"github.com/hakastein/llamer/internal/gitlab"
 	"github.com/hakastein/llamer/internal/materials"
 	"github.com/stretchr/testify/assert"
@@ -547,15 +546,19 @@ func TestMatchesAny(t *testing.T) {
 }
 
 func TestOnlyBadMask(t *testing.T) {
-	t.Parallel()
-	_, err := new(materials.Diff).Only("src/[")
-	assert.ErrorIs(t, err, doublestar.ErrBadPattern)
+	diff := branchDiff(t)
+	_, err := diff.Only("src/[")
+	require.Error(t, err)
+	_, err = diff.Only("src/**")
+	assert.NoError(t, err)
 }
 
 func TestMatchesAnyBadMask(t *testing.T) {
-	t.Parallel()
-	_, err := new(materials.Diff).MatchesAny("src/[")
-	assert.ErrorIs(t, err, doublestar.ErrBadPattern)
+	diff := branchDiff(t)
+	_, err := diff.MatchesAny("src/[")
+	require.Error(t, err)
+	_, err = diff.MatchesAny("src/**")
+	assert.NoError(t, err)
 }
 
 func TestComments(t *testing.T) {

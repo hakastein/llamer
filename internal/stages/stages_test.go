@@ -250,15 +250,11 @@ func TestLimitsProbedForModelOfLevel(t *testing.T) {
 
 func TestStageNotStarted(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		a, b   *fakeAgent
-		reason string
-	}{
-		"level is outside the ladder of one profile": {a: &fakeAgent{}, b: &fakeAgent{levels: 1}, reason: stages.ReasonNoLevel},
+	for name, tc := range map[string]struct{ a, b *fakeAgent }{
+		"level is outside the ladder of one profile": {a: &fakeAgent{}, b: &fakeAgent{levels: 1}},
 		"no profile is ready": {
-			a:      &fakeAgent{gaps: []drivers.Gap{{ID: "config-env"}}},
-			b:      &fakeAgent{gaps: []drivers.Gap{{ID: "config-env"}}},
-			reason: stages.ReasonNotReady,
+			a: &fakeAgent{gaps: []drivers.Gap{{ID: "config-env"}}},
+			b: &fakeAgent{gaps: []drivers.Gap{{ID: "config-env"}}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -266,7 +262,8 @@ func TestStageNotStarted(t *testing.T) {
 			ex := execute(t, newRunner(t, router.Fallback, tc.a, tc.b),
 				workflow.Task{Name: "logic", Launch: workflow.Launch{Stage: &workflow.Stage{Name: "logic", Optional: true}, Level: 2}})
 			require.NotNil(t, ex.Failure)
-			assert.Equal(t, tc.reason, ex.Failure.Reason)
+			assert.Equal(t, "other", ex.Failure.Reason)
+			assert.NotEmpty(t, ex.Failure.Detail)
 			assert.Empty(t, tc.a.runs)
 			assert.Empty(t, tc.b.runs)
 		})
@@ -323,7 +320,7 @@ func TestDefaultTimeout(t *testing.T) {
 	a := &fakeAgent{}
 	execute(t, newRunner(t, router.Fallback, a, &fakeAgent{}), task())
 	require.Len(t, a.runs, 1)
-	assert.Equal(t, stages.DefaultTimeout, a.runs[0].args.Timeout)
+	assert.Equal(t, 20*time.Minute, a.runs[0].args.Timeout)
 }
 
 func TestSharedSystemPrompt(t *testing.T) {
@@ -363,56 +360,84 @@ func TestSharedSystemPrompt(t *testing.T) {
 	}
 }
 
+func call(command string, reply agent.Reply) func(agentRun) *agent.Outcome {
+	reply.CallID = "c1"
+	return func(agentRun) *agent.Outcome {
+		return &agent.Outcome{OK: true, Events: []*agent.Event{
+			{Turn: &agent.Turn{Blocks: []agent.Block{{Call: &agent.Call{ID: "c1", Name: "Bash", Command: command}}}}},
+			{Replies: []agent.Reply{reply}},
+		}}
+	}
+}
+
+func write(e domain.Event) func(agentRun) *agent.Outcome {
+	return func(run agentRun) *agent.Outcome {
+		e.Header().Stage = run.brief.Stage
+		_ = run.journal.Append(e)
+		return &agent.Outcome{OK: true}
+	}
+}
+
+func runRequiring(t *testing.T, act func(agentRun) *agent.Outcome, required []string) workflow.Execution {
+	t.Helper()
+	r := newRunner(t, router.Fallback, &fakeAgent{act: act}, &fakeAgent{})
+	r.Commands = []*harness.DeclaredCommand{{Name: "assess"}}
+	return execute(t, r, workflow.Task{Name: "logic", Launch: workflow.Launch{Level: 1, Stage: &workflow.Stage{
+		Name: "logic", Commands: []string{"finding", "batch", "summary", "assess"}, Required: required,
+	}}})
+}
+
 func TestStageLosingWork(t *testing.T) {
 	t.Parallel()
-	const denied = "Permission to use Bash has been denied"
-	call := func(command, reply string) func(agentRun) *agent.Outcome {
-		return func(agentRun) *agent.Outcome {
-			return &agent.Outcome{OK: true, Events: []*agent.Event{
-				{Turn: &agent.Turn{Blocks: []agent.Block{{Call: &agent.Call{ID: "c1", Name: "Bash", Command: command}}}}},
-				{Replies: []agent.Reply{{CallID: "c1", IsError: true, Text: reply}}},
-			}}
-		}
-	}
-	write := func(e domain.Event) func(agentRun) *agent.Outcome {
-		return func(run agentRun) *agent.Outcome {
-			e.Header().Stage = run.brief.Stage
-			_ = run.journal.Append(e)
-			return &agent.Outcome{OK: true}
-		}
-	}
+	denied := agent.Reply{IsError: true, Text: "Permission to use Bash has been denied"}
 	for name, tc := range map[string]struct {
 		act      func(agentRun) *agent.Outcome
 		required []string
-		reason   string // пусто — этап не сорван
 	}{
-		"batch is denied":              {act: call("review batch --json '[\n{}\n]'", denied), reason: stages.ReasonLostWrites},
-		"declared command is denied":   {act: call("review assess --level 3", denied), reason: stages.ReasonLostWrites},
-		"write after read is denied":   {act: call("review list && review finding --file a --line 1 --text 'x'", denied), reason: stages.ReasonLostWrites},
-		"write in shell wrapper fails": {act: call("/bin/bash -lc 'review batch --json []'", "сбой харнесса: EROFS"), reason: stages.ReasonLostWrites},
-		"command refuses the write":    {act: call("review finding --file a --line 1 --text 'x'", "Exit code 1\nотказ: строка 1 в a не изменена")},
-		"another command fails":        {act: call("rg missing", "Exit code 1")},
-		"help fails":                   {act: call("review --help; lsd def X", "Exit code 5")},
-		"reading command fails":        {act: call("review diff a.php", "Exit code 1")},
-		"required command is missing":  {required: []string{"assess"}, reason: stages.ReasonNoCommand},
-		"stop without required":        {act: write(&domain.Stop{Reason: "no access"}), required: []string{"assess"}, reason: stages.ReasonNoCommand},
+		"batch is denied":              {act: call("review batch --json '[\n{}\n]'", denied)},
+		"declared command is denied":   {act: call("review assess --level 3", denied)},
+		"write after read is denied":   {act: call("review list && review finding --file a --line 1 --text 'x'", denied)},
+		"write in shell wrapper fails": {act: call("/bin/bash -lc 'review batch --json []'", agent.Reply{IsError: true, Text: "сбой харнесса: EROFS"})},
+		"required command is missing":  {required: []string{"assess"}},
+		"stop without required":        {act: write(&domain.Stop{Reason: "no access"}), required: []string{"assess"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := runRequiring(t, tc.act, tc.required)
+			require.NotNil(t, ex.Failure)
+			assert.Equal(t, "other", ex.Failure.Reason)
+			assert.NotEmpty(t, ex.Failure.Detail)
+			require.Len(t, ex.Attempts, 1)
+			assert.False(t, ex.Attempts[0].OK)
+		})
+	}
+}
+
+func TestStageKeepingWork(t *testing.T) {
+	t.Parallel()
+	failed := agent.Reply{IsError: true, Text: "Exit code 1"}
+	for name, tc := range map[string]struct {
+		act      func(agentRun) *agent.Outcome
+		required []string
+	}{
+		"batch is accepted":              {act: call("review batch --json '[\n{}\n]'", agent.Reply{})},
+		"declared command is accepted":   {act: call("review assess --level 3", agent.Reply{})},
+		"write after read is accepted":   {act: call("review list && review finding --file a --line 1 --text 'x'", agent.Reply{})},
+		"write in shell wrapper is done": {act: call("/bin/bash -lc 'review batch --json []'", agent.Reply{})},
+		"command refuses the write": {act: call("review finding --file a --line 1 --text 'x'",
+			agent.Reply{IsError: true, Text: "Exit code 1\nотказ: строка 1 в a не изменена"})},
+		"another command fails":        {act: call("rg missing", failed)},
+		"help fails":                   {act: call("review --help; lsd def X", failed)},
+		"reading command fails":        {act: call("review diff a.php", failed)},
 		"declared command is recorded": {act: write(&domain.Command{Command: "assess", Values: map[string]any{"level": 3}}), required: []string{"assess"}},
 		"summary is recorded":          {act: write(&domain.Summary{Text: "done"}), required: []string{"summary"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := newRunner(t, router.Fallback, &fakeAgent{act: tc.act}, &fakeAgent{})
-			r.Commands = []*harness.DeclaredCommand{{Name: "assess"}}
-			ex := execute(t, r, workflow.Task{Name: "logic", Launch: workflow.Launch{Level: 1, Stage: &workflow.Stage{
-				Name: "logic", Commands: []string{"finding", "batch", "summary", "assess"}, Required: tc.required,
-			}}})
+			ex := runRequiring(t, tc.act, tc.required)
+			assert.Nil(t, ex.Failure)
 			require.Len(t, ex.Attempts, 1)
-			assert.Equal(t, tc.reason, ex.Attempts[0].Reason)
-			if tc.reason == "" {
-				assert.Nil(t, ex.Failure)
-			} else {
-				assert.Equal(t, &workflow.StageError{Stage: "logic", Reason: tc.reason}, ex.Failure)
-			}
+			assert.True(t, ex.Attempts[0].OK, ex.Attempts[0].Reason)
 		})
 	}
 }

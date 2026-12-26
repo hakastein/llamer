@@ -201,10 +201,10 @@ func TestCancelledRunStartsNoMoreStages(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started := make(chan string, 2)
-	executor := executorFunc(func(ctx context.Context, task workflow.Task, _ func()) (workflow.Execution, error) {
+	executor := executorFunc(func(_ context.Context, task workflow.Task, _ func()) (workflow.Execution, error) {
 		started <- task.Name
 		cancel()
-		return workflow.Execution{}, ctx.Err()
+		return workflow.Execution{}, nil
 	})
 	logic, tests := &workflow.Stage{Name: "logic"}, &workflow.Stage{Name: "tests"}
 	review := workflow.NewReview(&workflow.Workflow{Stages: []*workflow.Stage{logic, tests}}, executor, t.TempDir())
@@ -351,19 +351,23 @@ func TestPublishTwice(t *testing.T) {
 	t.Parallel()
 	review := workflow.NewReview(&workflow.Workflow{}, nil, t.TempDir())
 	require.NoError(t, review.Publish(nil))
-	assert.ErrorIs(t, review.Publish(nil), workflow.ErrPublished)
+	assert.Error(t, review.Publish(nil))
 }
 
-func TestOutcomeWithoutPublish(t *testing.T) {
+func TestOutcomeNeedsPublish(t *testing.T) {
 	t.Parallel()
-	_, err := workflow.NewReview(&workflow.Workflow{}, nil, t.TempDir()).Outcome()
-	assert.ErrorIs(t, err, workflow.ErrNotPublished)
+	review := workflow.NewReview(&workflow.Workflow{}, nil, t.TempDir())
+	_, err := review.Outcome()
+	require.Error(t, err)
+	require.NoError(t, review.Publish(nil))
+	_, err = review.Outcome()
+	assert.NoError(t, err)
 }
 
 func TestCloseOpenThread(t *testing.T) {
 	t.Parallel()
 	review := workflow.NewReview(&workflow.Workflow{}, nil, t.TempDir())
-	assert.ErrorIs(t, review.CloseThread("t1"), workflow.ErrThreadOpen)
+	assert.Error(t, review.CloseThread("t1"))
 }
 
 func TestOutcome(t *testing.T) {

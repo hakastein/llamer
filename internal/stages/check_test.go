@@ -51,27 +51,27 @@ func TestCheck(t *testing.T) {
 		},
 		"unknown route": {
 			stage: workflow.Stage{Name: "logic", Level: 1, Route: "absent"},
-			gaps:  []string{stages.GapRoute},
+			gaps:  []string{"route"},
 		},
 		"no level": {
 			stage: workflow.Stage{Name: "logic", Route: "main"},
-			gaps:  []string{stages.GapLevel},
+			gaps:  []string{"level"},
 		},
 		"level above the shortest ladder of the route": {
 			stage: workflow.Stage{Name: "logic", Level: 2, Route: "pool"},
-			gaps:  []string{stages.GapLevel},
+			gaps:  []string{"level"},
 		},
 		"offered skill is missing": {
 			stage: workflow.Stage{Name: "logic", Level: 1, Route: "main", Skills: []string{"absent"}},
-			gaps:  []string{stages.GapSkills},
+			gaps:  []string{"skills"},
 		},
 		"skill of the prompt is missing": {
 			stage: workflow.Stage{Name: "logic", Level: 1, Route: "main", Instructions: []workflow.Instruction{{Skill: "absent"}}},
-			gaps:  []string{stages.GapSkills},
+			gaps:  []string{"skills"},
 		},
 		"file of the prompt is missing": {
 			stage: workflow.Stage{Name: "logic", Level: 1, Route: "main", Instructions: []workflow.Instruction{{File: "testdata/absent.md"}}},
-			gaps:  []string{stages.GapPrompt},
+			gaps:  []string{"prompt"},
 		},
 		"profile is not ready": {
 			stage: workflow.Stage{Name: "logic", Level: 1, Route: "ci"},
@@ -83,14 +83,14 @@ func TestCheck(t *testing.T) {
 		},
 		"skill of an optional stage is missing": {
 			stage: workflow.Stage{Name: "logic", Level: 1, Route: "main", Optional: true, Skills: []string{"absent"}},
-			gaps:  []string{stages.GapSkills},
+			gaps:  []string{"skills"},
 		},
 		"one profile of the route is ready": {
 			stage: workflow.Stage{Name: "logic", Level: 1, Route: "spare"},
 		},
 		"every gap at once": {
 			stage: workflow.Stage{Name: "logic", Route: "ci", Skills: []string{"absent"}, Instructions: []workflow.Instruction{{File: "testdata/absent.md"}}},
-			gaps:  []string{"config-env", stages.GapLevel, stages.GapSkills, stages.GapPrompt},
+			gaps:  []string{"config-env", "level", "skills", "prompt"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -109,5 +109,5 @@ func TestCheckEveryStage(t *testing.T) {
 		{Name: "logic", Route: "main"},
 		{Name: "tests", Route: "main", Skills: []string{"absent"}},
 	}}, checkConfig(t), library(t), nil)
-	assert.Equal(t, []string{stages.GapSkills}, gapIDs(ready.Gaps))
+	assert.Equal(t, []string{"skills"}, gapIDs(ready.Gaps))
 }

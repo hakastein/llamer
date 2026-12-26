@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"errors"
 
 	"github.com/hakastein/llamer/internal/domain"
 	"github.com/hakastein/llamer/internal/materials"
@@ -39,19 +38,15 @@ type Execution struct {
 	Failure  *StageError
 }
 
-// StageError — этап сорван. ResetsAt — сброс лимита, если он известен.
+// StageError — этап сорван.
 type StageError struct {
-	Stage, Reason string
-	ResetsAt      *int64
+	Stage    string
+	Reason   string // код из docs/results.md: rate_limit, timeout, …; срыв по правилам LLaMer — other
+	Detail   string // что случилось, когда кода мало: «обязательная команда не вызвана: assess»
+	ResetsAt *int64 // сброс лимита, если он известен
 }
 
 func (e *StageError) Error() string { return "" }
-
-var (
-	ErrPublished    = errors.New("находки уже опубликованы")
-	ErrNotPublished = errors.New("процесс закончился без publish")
-	ErrThreadOpen   = errors.New("тред не закрыт ни одним этапом")
-)
 
 // Review — идущее ревью. Методы можно звать из разных горутин.
 type Review struct{}
@@ -60,7 +55,7 @@ type Review struct{}
 func NewReview(w *Workflow, executor Executor, journalDir string) *Review { return &Review{} }
 
 // Run выполняет запуски одной волной: первый сразу, остальные — когда ему начала отвечать модель.
-// Запуски волны не видят находок друг друга. Итоги идут в порядке launches.
+// Запуски волны не видят находок друг друга. Итоги идут в порядке launches. После отмены ctx — его ошибка.
 func (r *Review) Run(ctx context.Context, launches ...Launch) ([]Result, error) {
 	return make([]Result, len(launches)), nil
 }
@@ -71,17 +66,17 @@ func (r *Review) State() *domain.State { return &domain.State{} }
 // Attempts — расход всех попыток, в том числе у ревью, которое не дошло до конца.
 func (r *Review) Attempts() []*cost.Stage { return nil }
 
-// Publish выбирает находки для публикации; второй вызов — ErrPublished.
+// Publish выбирает находки для публикации; второй вызов — ошибка.
 func (r *Review) Publish(findings []*domain.Finding) error { return nil }
 
-// CloseThread закрывает тред; если его не закрыл ни один этап — ErrThreadOpen.
+// CloseThread закрывает тред; тред, который не закрыл ни один этап, — ошибка.
 func (r *Review) CloseThread(id string) error { return nil }
 
 func (r *Review) Comment(text string) {}
 
 func (r *Review) AddGap(text string) {}
 
-// Outcome — итог ревью; без Publish — ErrNotPublished.
+// Outcome — итог ревью; без Publish — ошибка.
 func (r *Review) Outcome() (*Outcome, error) { return &Outcome{}, nil }
 
 // Result — итог одного запуска. Failure nil — этап отработал.

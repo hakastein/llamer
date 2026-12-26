@@ -3,13 +3,10 @@ package script
 
 import (
 	"context"
-	"errors"
 
 	"github.com/hakastein/llamer/internal/materials"
 	"github.com/hakastein/llamer/internal/workflow"
 )
-
-const File = "review.js"
 
 // Script — загруженный скрипт. Workflow — проверенные объявления.
 type Script struct{ Workflow *workflow.Workflow }
@@ -26,19 +23,13 @@ func (s *Script) Run(review *workflow.Review, m *materials.Materials) error { re
 // Close снимает незапущенный скрипт; повторный вызов безвреден.
 func (s *Script) Close() {}
 
-// Error — ошибка скрипта или ошибка LLaMer на его вызов.
+// Error — ошибка скрипта или ошибка LLaMer на его вызов. File — путь от каталога скрипта.
 type Error struct {
 	File string
 	Line int
-	Err  error
+	err  error
 }
 
 func (e *Error) Error() string { return "" }
 
-func (e *Error) Unwrap() error { return e.Err }
-
-var (
-	ErrStarted    = errors.New("этапы, команды и данные объявляются на верхнем уровне")
-	ErrForeign    = errors.New("нужен объект, который вернул LLaMer, а не его копия")
-	ErrNotAwaited = errors.New("скрипт закончился раньше этапа: перед run нужен await")
-)
+func (e *Error) Unwrap() error { return e.err }

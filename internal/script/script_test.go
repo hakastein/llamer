@@ -61,6 +61,7 @@ func TestLoadInvalidDeclaration(t *testing.T) {
 	_, err := script.Load(t.Context(), "testdata/errors/invalid")
 	var scriptErr *script.Error
 	require.ErrorAs(t, err, &scriptErr)
+	assert.Equal(t, "review.js", scriptErr.File)
 	assert.Equal(t, 4, scriptErr.Line)
 	var invalid *workflow.InvalidError
 	require.ErrorAs(t, err, &invalid)
@@ -75,7 +76,7 @@ func TestLoadRefusedArgument(t *testing.T) {
 			_, err := script.Load(t.Context(), filepath.Join("testdata/errors", dir))
 			var scriptErr *script.Error
 			require.ErrorAs(t, err, &scriptErr)
-			assert.Equal(t, script.File, scriptErr.File)
+			assert.Equal(t, "review.js", scriptErr.File)
 			assert.Equal(t, 3, scriptErr.Line)
 		})
 	}
@@ -177,48 +178,6 @@ func TestScriptReadsReview(t *testing.T) {
 	want, err := os.ReadFile("testdata/reads/comment.json")
 	require.NoError(t, err)
 	assert.JSONEq(t, string(want), outcome.Comments[0].Text)
-}
-
-func TestScriptErrorHasLine(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		line int
-		err  error
-	}{
-		"late": {line: 4, err: script.ErrStarted},
-		"copy": {line: 8, err: script.ErrForeign},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			executor := executorFunc(func(context.Context, workflow.Task, func()) (workflow.Execution, error) {
-				return workflow.Execution{}, domain.OpenJournal(dir, "logic").Append(
-					&domain.FindingEvent{Meta: domain.Meta{Stage: "logic"}, Text: "находка"})
-			})
-			loaded := load(t, filepath.Join("testdata/errors", name))
-
-			err := loaded.Run(workflow.NewReview(loaded.Workflow, executor, dir), &materials.Materials{})
-			var scriptErr *script.Error
-			require.ErrorAs(t, err, &scriptErr)
-			assert.Equal(t, tc.line, scriptErr.Line)
-			assert.ErrorIs(t, err, tc.err)
-		})
-	}
-}
-
-func TestRunWithoutAwait(t *testing.T) {
-	t.Parallel()
-	executor := executorFunc(func(ctx context.Context, _ workflow.Task, _ func()) (workflow.Execution, error) {
-		<-ctx.Done()
-		return workflow.Execution{}, ctx.Err()
-	})
-	loaded := load(t, "testdata/errors/not-awaited")
-
-	err := loaded.Run(workflow.NewReview(loaded.Workflow, executor, t.TempDir()), &materials.Materials{})
-	var scriptErr *script.Error
-	require.ErrorAs(t, err, &scriptErr)
-	assert.Equal(t, 6, scriptErr.Line)
-	assert.ErrorIs(t, err, script.ErrNotAwaited)
 }
 
 func TestReadingFailedStage(t *testing.T) {

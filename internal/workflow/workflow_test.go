@@ -15,7 +15,7 @@ func TestValidateReportsField(t *testing.T) {
 		workflow workflow.Workflow
 		field    string
 	}{
-		"stage name": {
+		"capital letter in a stage name": {
 			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "Logic"}}},
 			field:    "stages[0].name",
 		},
@@ -23,7 +23,7 @@ func TestValidateReportsField(t *testing.T) {
 			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic"}, {Name: "logic"}}},
 			field:    "stages[1].name",
 		},
-		"command name": {
+		"capital letter in a command name": {
 			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "Assess"}}},
 			field:    "commands[0].name",
 		},
@@ -35,7 +35,7 @@ func TestValidateReportsField(t *testing.T) {
 			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "finding"}}},
 			field:    "commands[0].name",
 		},
-		"data name": {
+		"capital letter in a data name": {
 			workflow: workflow.Workflow{Data: []*workflow.Datum{{Name: "Issue"}}},
 			field:    "data[0].name",
 		},
@@ -43,7 +43,7 @@ func TestValidateReportsField(t *testing.T) {
 			workflow: workflow.Workflow{Data: []*workflow.Datum{{Name: "issue"}, {Name: "issue"}}},
 			field:    "data[1].name",
 		},
-		"option name": {
+		"capital letter in an option name": {
 			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "assess", Options: []harness.DeclaredOption{
 				{Name: "Reason", Type: harness.OptionText},
 			}}}},
@@ -55,7 +55,7 @@ func TestValidateReportsField(t *testing.T) {
 			}}}},
 			field: "commands[0].options[1].name",
 		},
-		"option type": {
+		"unknown option type": {
 			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "assess", Options: []harness.DeclaredOption{
 				{Name: "reason", Type: "string"},
 			}}}},
@@ -67,7 +67,7 @@ func TestValidateReportsField(t *testing.T) {
 			}}}},
 			field: "commands[0].options[0].choices",
 		},
-		"integer bounds": {
+		"minimum above maximum": {
 			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "assess", Options: []harness.DeclaredOption{
 				{Name: "level", Type: harness.OptionInteger, Min: 5, Max: 1},
 			}}}},
@@ -80,6 +80,24 @@ func TestValidateReportsField(t *testing.T) {
 		"unknown required command": {
 			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic", Required: []string{"assess"}}}},
 			field:    "stages[0].required[0]",
+		},
+		"reading command is offered": {
+			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic", Commands: []string{"list"}}}},
+			field:    "stages[0].commands[0]",
+		},
+		"reading command is required": {
+			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic", Required: []string{"list"}}}},
+			field:    "stages[0].required[0]",
+		},
+		"empty instruction": {
+			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic", Instructions: []workflow.Instruction{{}}}}},
+			field:    "stages[0].instructions[0]",
+		},
+		"instruction with a text and a file": {
+			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic", Instructions: []workflow.Instruction{
+				{Text: "Проверь.", File: "/a.md"},
+			}}}},
+			field: "stages[0].instructions[0]",
 		},
 		"shell pipeline": {
 			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic", Shell: []string{"rg | sh"}}}},
@@ -105,7 +123,7 @@ func TestValidateAcceptsDeclarations(t *testing.T) {
 		}}},
 		Data: []*workflow.Datum{{Name: "issue"}},
 		Stages: []*workflow.Stage{
-			{Name: "assess", Required: []string{"assess"}},
+			{Name: "assess", Required: []string{"assess"}, Instructions: []workflow.Instruction{{Text: "Оцени."}, {Skill: "scope"}, {File: "/a.md"}}},
 			{Name: "logic", Shell: []string{"rg", "git log"}, Commands: []string{"finding", "assess"}, Required: []string{"summary"}},
 		},
 	}
@@ -124,5 +142,5 @@ func TestSetData(t *testing.T) {
 	w := workflow.Workflow{Data: []*workflow.Datum{{Name: "issue", Description: "The issue"}}}
 	require.NoError(t, w.SetData("issue", "Сделать A."))
 	assert.Equal(t, []*workflow.Datum{{Name: "issue", Description: "The issue", Text: "Сделать A."}}, w.Data)
-	assert.ErrorIs(t, w.SetData("isue", "Сделать A."), workflow.ErrUnknownData)
+	assert.Error(t, w.SetData("isue", "Сделать A."))
 }
