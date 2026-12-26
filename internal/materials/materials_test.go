@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/hakastein/llamer/internal/gitlab"
 	"github.com/hakastein/llamer/internal/materials"
 	"github.com/stretchr/testify/assert"
@@ -487,7 +488,8 @@ func TestHunkEndingWithBlankContext(t *testing.T) {
 	assert.True(t, parsed.HasLine("zz.txt", 1, false))
 }
 
-func TestDiffParts(t *testing.T) {
+func branchDiff(t *testing.T) *materials.Diff {
+	t.Helper()
 	isolateGit(t)
 	dir := t.TempDir()
 	runGit(t, dir, "init", "-q", "-b", "main")
@@ -497,38 +499,73 @@ func TestDiffParts(t *testing.T) {
 	head := commit(t, dir, map[string]string{"src/kept.go": "package b\n", "src/fresh.go": "// заметка\nvar A = 1\n", "src/new_test.go": "line1\nline2\nline3\nline4\n"}, "head")
 	diff, err := materials.OverRange(t.Context(), base, []string{base, head}, dir)
 	require.NoError(t, err)
+	return diff
+}
 
-	for file, want := range map[string]string{
-		"src/fresh.go": "added", "src/kept.go": "modified", "src/gone.go": "deleted", "src/new_test.go": "renamed",
+func TestStatus(t *testing.T) {
+	diff := branchDiff(t)
+	for file, want := range map[string]materials.Status{
+		"src/fresh.go":    materials.StatusAdded,
+		"src/kept.go":     materials.StatusModified,
+		"src/gone.go":     materials.StatusDeleted,
+		"src/new_test.go": materials.StatusRenamed,
 	} {
-		assert.Equal(t, want, diff.Status(file), file)
+		t.Run(string(want), func(t *testing.T) {
+			assert.Equal(t, want, diff.Status(file))
+		})
 	}
+}
 
-	only, err := diff.Only("**/*_test.go")
+func TestOnly(t *testing.T) {
+	only, err := branchDiff(t).Only("**/*_test.go")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"src/new_test.go"}, only.Files)
 	assert.Equal(t, 1, only.ChangedLineCount())
 	assert.Equal(t, "src/old_test.go", only.OldPathOf("src/new_test.go"))
 	text, err := only.Text(t.Context(), 3)
 	require.NoError(t, err)
-	assert.Contains(t, text, "rename from src/old_test.go")
-	assert.NotContains(t, text, "kept.go")
-	all, err := diff.Only("**")
+	assert.Contains(t, text, "+line4")
+	assert.NotContains(t, text, "package b")
+}
+
+func TestOnlyEveryFileIsNewDiff(t *testing.T) {
+	diff := branchDiff(t)
+	only, err := diff.Only("**")
 	require.NoError(t, err)
-	assert.Equal(t, diff.Files, all.Files)
-	assert.NotSame(t, diff, all)
+	assert.Equal(t, diff.Files, only.Files)
+	assert.NotSame(t, diff, only)
+}
 
-	for mask, want := range map[string]bool{"**/*_test.go": true, "docs/**": false} {
-		matches, err := diff.MatchesAny(mask)
-		require.NoError(t, err)
-		assert.Equal(t, want, matches, mask)
-	}
-	_, err = diff.Only("src/[")
-	assert.Error(t, err)
-	_, err = diff.MatchesAny("src/[")
-	assert.Error(t, err)
+func TestMatchesAny(t *testing.T) {
+	diff := branchDiff(t)
+	tests, err := diff.MatchesAny("**/*_test.go")
+	require.NoError(t, err)
+	assert.True(t, tests)
+	docs, err := diff.MatchesAny("docs/**")
+	require.NoError(t, err)
+	assert.False(t, docs)
+}
 
-	assert.Equal(t, []string{"src/fresh.go"}, diff.Comments().Files)
+func TestOnlyBadMask(t *testing.T) {
+	t.Parallel()
+	_, err := new(materials.Diff).Only("src/[")
+	assert.ErrorIs(t, err, doublestar.ErrBadPattern)
+}
+
+func TestMatchesAnyBadMask(t *testing.T) {
+	t.Parallel()
+	_, err := new(materials.Diff).MatchesAny("src/[")
+	assert.ErrorIs(t, err, doublestar.ErrBadPattern)
+}
+
+func TestComments(t *testing.T) {
+	comments := branchDiff(t).Comments()
+	assert.Equal(t, []string{"src/fresh.go"}, comments.Files)
+	text, err := comments.Text(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Contains(t, text, "заметка")
+	assert.Contains(t, text, "var A = 1")
+	assert.NotContains(t, text, "package b")
 }
 
 func TestRepeatedShare(t *testing.T) {

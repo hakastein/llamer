@@ -97,6 +97,15 @@ func TestReportDeliveryDeliver(t *testing.T) {
 
 	d.Deliver(&report.Review{
 		Materials: sampleMaterials(t, sampleDiff),
+		Stages: []*cost.Stage{
+			{Name: "logic", Driver: "claude-2", Reason: "rate_limit", Outcome: &agent.Outcome{
+				Model: "claude-sonnet-5-5", Effort: "high", Cost: ptr(0.12), Resume: "claude -p --resume s1",
+				Limits: &agent.Limits{Status: ptr("rejected")},
+			}},
+			{Name: "logic_attempt2", Driver: "codex-1", OK: true, Outcome: &agent.Outcome{
+				Model: "gpt-6.2-sol", Effort: "high", Limits: &agent.Limits{Status: ptr("allowed")},
+			}},
+		},
 		Outcome: &workflow.Outcome{
 			Findings: []*domain.Finding{
 				finding(1, 1, "Первая строка.\nВторая строка: токен "+testToken),
@@ -108,15 +117,6 @@ func TestReportDeliveryDeliver(t *testing.T) {
 			Gaps:        []string{"не проверено"},
 			Notices:     []string{"необязательный этап сорвался"},
 			NotLaunched: []string{"tests"},
-			Attempts: []*cost.Stage{
-				{Name: "logic", Driver: "claude-2", Reason: "rate_limit", Outcome: &agent.Outcome{
-					Model: "claude-sonnet-5-5", Effort: "high", Cost: ptr(0.12), Resume: "claude -p --resume s1",
-					Limits: &agent.Limits{Status: ptr("rejected")},
-				}},
-				{Name: "logic_attempt2", Driver: "codex-1", OK: true, Outcome: &agent.Outcome{
-					Model: "gpt-6.2-sol", Effort: "high", Limits: &agent.Limits{Status: ptr("allowed")},
-				}},
-			},
 		},
 	})
 
@@ -224,17 +224,15 @@ func TestReportDeliveryFailureAndNothingOwn(t *testing.T) {
 	assert.Equal(t, resultKeys, yamlTopKeys(t, stdout.String()))
 }
 
-func TestFailureFor(t *testing.T) {
+func TestFailureForStage(t *testing.T) {
 	t.Parallel()
-	resets := int64(1700000000)
-	stage := report.FailureFor(fmt.Errorf("review.js:3: %w", &workflow.StageFailedError{Stage: "logic", Failure: workflow.Failure{Reason: "rate_limit", ResetsAt: &resets}}))
-	assert.Equal(t, "rate_limit", stage.Reason)
-	assert.Equal(t, &resets, stage.ResetsAt)
-	assert.Contains(t, stage.Detail, "review.js:3")
+	err := fmt.Errorf("данные этапа: %w", &workflow.StageError{Stage: "logic", Reason: "rate_limit", ResetsAt: ptr(int64(1700000000))})
+	assert.Equal(t, report.Failure{Reason: "rate_limit", Detail: err.Error(), ResetsAt: ptr(int64(1700000000))}, report.FailureFor(err))
+}
 
-	script := report.FailureFor(errors.New("review.js:3: boom"))
-	assert.Equal(t, "script", script.Reason)
-	assert.Contains(t, script.Detail, "review.js:3")
+func TestFailureForScript(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, report.Failure{Reason: "script", Detail: "boom"}, report.FailureFor(errors.New("boom")))
 }
 
 func TestLogCost(t *testing.T) {

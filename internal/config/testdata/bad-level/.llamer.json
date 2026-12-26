@@ -1,0 +1,7 @@
+{
+  "version": 4,
+  "driver": "main",
+  "drivers": {
+    "main": { "type": "claude", "levels": [{ "model": "m-1" }] }
+  }
+}

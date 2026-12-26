@@ -7,12 +7,11 @@ const verdict = new Command("assess", "record the verdict")
 
 new Data("issue", "The issue");
 
-new Stage("bare");
+new Stage("assess").allow(verdict);
 
 new Stage("logic")
   .addInstruction("Отвечай по-русски.")
   .addInstruction(file("prompts/logic.md"))
-  .addInstruction(file("prompts/absent.md"))
   .addInstruction(skill("reviewing"))
   .addSkill("backend")
   .allow("rg", "review finding")

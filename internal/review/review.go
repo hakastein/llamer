@@ -80,7 +80,7 @@ func checkReadiness(ctx context.Context, cwd string, o *Options, factories map[s
 		if !errors.As(err, &cfgErr) {
 			return nil, err
 		}
-		return &ready{root: root, gaps: []gap{{ID: "config", Message: cfgErr.Message}}}, nil
+		return &ready{root: root, gaps: []gap{{ID: "config", Message: cfgErr.Error()}}}, nil
 	}
 	graph := cfg.Graph
 	// Claude Code называет цену сам, остальным драйверам её считает smith по каталогу.

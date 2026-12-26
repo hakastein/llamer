@@ -17,114 +17,133 @@ var factories = router.Factories{
 	"codex":  {Defaults: drivers.Settings{Bin: "codex"}},
 }
 
-func TestReadProfile(t *testing.T) {
+func TestEnvPath(t *testing.T) {
 	t.Parallel()
-	env := map[string]string{"HOME": "/home/dev", "TOOLS": "/opt/tools"}
-
-	bare, err := config.ReadProfile("main", []byte(`{"type": "claude"}`), factories, env, "/repo")
-	require.NoError(t, err)
-	assert.Equal(t, "main", bare.Node.Name)
-	assert.Equal(t, "claude", bare.Node.Type)
-	assert.Equal(t, "claude", bare.Node.Settings.Bin)
-	assert.NotEmpty(t, bare.Levels)
-
-	full, err := config.ReadProfile("ci", []byte(`{
-		"type": "codex", "bin": "codex-ci", "minRemaining": 10,
-		"levels": [{"model": "m-1", "effort": "low"}, {"model": "m-2", "effort": "high"}],
-		"env": {"CODEX_HOME": "~/.codex-ci", "EXTRA": "${TOOLS}/x", "OPTIONAL": "${ABSENT}"}
-	}`), factories, env, "/repo")
-	require.NoError(t, err)
-	assert.Equal(t, "codex-ci", full.Node.Settings.Bin)
-	assert.InDelta(t, 10, full.Node.MinRemaining, 0)
-	assert.Equal(t, []config.Level{{Model: "m-1", Effort: "low"}, {Model: "m-2", Effort: "high"}}, full.Levels)
-	assert.ElementsMatch(t, [][2]string{{"CODEX_HOME", "/home/dev/.codex-ci"}, {"EXTRA", "/opt/tools/x"}}, full.Node.Settings.Env)
-	assert.Empty(t, full.Node.Gaps)
-
-	noLogin, err := config.ReadProfile("ci", []byte(`{"type": "codex", "env": {"CODEX_HOME": "${ABSENT}"}}`), factories, env, "/repo")
-	require.NoError(t, err)
-	require.Len(t, noLogin.Node.Gaps, 1)
-	assert.Equal(t, "config-env", noLogin.Node.Gaps[0].ID)
-}
-
-func TestReadRoute(t *testing.T) {
-	t.Parallel()
-	for raw, want := range map[string]router.Node{
-		`{"type": "fallback", "candidates": ["a", "b"], "scope": "run"}`:  {Name: "pool", Type: router.Fallback, Candidates: []string{"a", "b"}, Scope: router.ScopeRun},
-		`{"type": "balance", "candidates": ["b", "a"], "scope": "stage"}`: {Name: "pool", Type: router.Balance, Candidates: []string{"b", "a"}, Scope: router.ScopeStage},
-	} {
-		node, err := config.ReadRoute("pool", []byte(raw))
-		require.NoError(t, err)
-		assert.Equal(t, want, node)
-	}
-}
-
-func TestInvalidProfileAndRoute(t *testing.T) {
-	t.Parallel()
-	profile := func(name, raw string) error {
-		_, err := config.ReadProfile(name, []byte(raw), factories, nil, "/repo")
-		return err
-	}
-	route := func(name, raw string) error {
-		_, err := config.ReadRoute(name, []byte(raw))
-		return err
-	}
-	for name, c := range map[string]struct {
-		read      func(name, raw string) error
-		node, raw string
-	}{
-		"profile name":           {profile, "Main", `{"type": "claude"}`},
-		"unknown driver":         {profile, "main", `{"type": "gemini"}`},
-		"unknown profile key":    {profile, "main", `{"type": "claude", "scope": "run"}`},
-		"remaining above 100":    {profile, "main", `{"type": "claude", "minRemaining": 101}`},
-		"no levels":              {profile, "main", `{"type": "claude", "levels": []}`},
-		"level without effort":   {profile, "main", `{"type": "claude", "levels": [{"model": "m"}]}`},
-		"parallel route":         {route, "dual", `{"type": "parallel", "candidates": ["a", "b"]}`},
-		"unknown route key":      {route, "pool", `{"type": "fallback", "candidates": ["a"], "minRemaining": 10}`},
-		"route without profiles": {route, "pool", `{"type": "balance", "candidates": []}`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var invalid *config.Error
-			assert.ErrorAs(t, c.read(c.node, c.raw), &invalid)
-		})
-	}
-}
-
-func TestExpandPath(t *testing.T) {
-	t.Parallel()
-	env := map[string]string{"HOME": "/home/dev", "TOOLS": "/opt/tools"}
-	for path, want := range map[string]string{
+	env := config.Env{Vars: map[string]string{"HOME": "/home/dev", "TOOLS": "/opt/tools"}, Dir: "/repo"}
+	for text, want := range map[string]string{
 		"${TOOLS}/skills": "/opt/tools/skills",
 		"~/extra":         "/home/dev/extra",
 		"local":           "/repo/local",
 	} {
-		got, err := config.ExpandPath(path, env, "/repo")
-		require.NoError(t, err, path)
-		assert.Equal(t, want, got)
-	}
-	for _, path := range []string{"${TOOLS}/skills", "~/extra"} {
-		_, err := config.ExpandPath(path, nil, "/repo")
-		var invalid *config.Error
-		assert.ErrorAs(t, err, &invalid, path)
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			got, err := env.Path(text)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
 	}
 }
 
-func TestReadPrices(t *testing.T) {
+func TestEnvPathUnset(t *testing.T) {
 	t.Parallel()
-	for source, want := range map[string]string{
-		"":                            prices.LiteLLM,
-		"https://${HOST}/prices.json": "https://prices.example.com/prices.json",
-		"http://example.com/p.json":   "http://example.com/p.json",
-		"data/litellm.json":           "/repo/data/litellm.json",
+	for text, want := range map[string]string{"${TOOLS}/skills": "TOOLS", "~/extra": "HOME"} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			_, err := config.Env{}.Path(text)
+			var unset *config.UnsetError
+			require.ErrorAs(t, err, &unset)
+			assert.Equal(t, want, unset.Name)
+		})
+	}
+}
+
+func TestEnvPrices(t *testing.T) {
+	t.Parallel()
+	env := config.Env{Vars: map[string]string{"HOST": "prices.example.com"}, Dir: "/repo"}
+	for name, tc := range map[string]struct{ source, want string }{
+		"default": {source: "", want: prices.LiteLLM},
+		"https":   {source: "https://${HOST}/prices.json", want: "https://prices.example.com/prices.json"},
+		"http":    {source: "http://example.com/p.json", want: "http://example.com/p.json"},
+		"file":    {source: "data/litellm.json", want: "/repo/data/litellm.json"},
 	} {
-		got, err := config.ReadPrices(source, map[string]string{"HOST": "prices.example.com"}, "/repo")
-		require.NoError(t, err, source)
-		assert.Equal(t, want, got)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := env.Prices(tc.source)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
 	}
 }
 
-func TestOverlay(t *testing.T) {
+func TestParseProfile(t *testing.T) {
 	t.Parallel()
-	merged, err := config.Overlay([]byte(`{
+	env := config.Env{Vars: map[string]string{"HOME": "/home/dev", "TOOLS": "/opt/tools"}, Dir: "/repo"}
+	profile, err := config.ParseProfile([]byte(`{
+		"type": "codex", "bin": "codex-ci", "minRemaining": 10,
+		"levels": [{"model": "m-1", "effort": "low"}, {"model": "m-2", "effort": "high"}],
+		"env": {"CODEX_HOME": "~/.codex-ci", "EXTRA": "${TOOLS}/x", "OPTIONAL": "${ABSENT}"}
+	}`), factories, env)
+	require.NoError(t, err)
+	assert.Equal(t, &config.Profile{
+		Type:         "codex",
+		Settings:     drivers.Settings{Bin: "codex-ci", Env: [][2]string{{"CODEX_HOME", "/home/dev/.codex-ci"}, {"EXTRA", "/opt/tools/x"}}},
+		MinRemaining: 10,
+		Levels:       []config.Level{{Model: "m-1", Effort: "low"}, {Model: "m-2", Effort: "high"}},
+	}, profile)
+}
+
+func TestParseProfileDefaults(t *testing.T) {
+	t.Parallel()
+	profile, err := config.ParseProfile([]byte(`{"type": "claude"}`), factories, config.Env{})
+	require.NoError(t, err)
+	assert.Equal(t, "claude", profile.Settings.Bin)
+	assert.NotEmpty(t, profile.Levels)
+}
+
+func TestParseProfileWithoutLogin(t *testing.T) {
+	t.Parallel()
+	profile, err := config.ParseProfile([]byte(`{"type": "codex", "env": {"CODEX_HOME": "${ABSENT}"}}`), factories, config.Env{})
+	require.NoError(t, err)
+	require.Len(t, profile.Gaps, 1)
+	assert.Equal(t, "config-env", profile.Gaps[0].ID)
+}
+
+func TestParseProfileReportsKey(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ profile, key string }{
+		"unknown driver":       {profile: `{"type": "gemini"}`, key: "type"},
+		"unknown key":          {profile: `{"type": "claude", "scope": "run"}`, key: "scope"},
+		"remaining above 100":  {profile: `{"type": "claude", "minRemaining": 101}`, key: "minRemaining"},
+		"no levels":            {profile: `{"type": "claude", "levels": []}`, key: "levels"},
+		"level without effort": {profile: `{"type": "claude", "levels": [{"model": "m"}]}`, key: "levels[0].effort"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := config.ParseProfile([]byte(tc.profile), factories, config.Env{})
+			var invalid *config.Error
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, tc.key, invalid.Key)
+		})
+	}
+}
+
+func TestParseRoute(t *testing.T) {
+	t.Parallel()
+	route, err := config.ParseRoute([]byte(`{"type": "balance", "candidates": ["b", "a"], "scope": "stage"}`))
+	require.NoError(t, err)
+	assert.Equal(t, &config.Route{Type: router.Balance, Candidates: []string{"b", "a"}, Scope: router.ScopeStage}, route)
+}
+
+func TestParseRouteReportsKey(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ route, key string }{
+		"parallel":      {route: `{"type": "parallel", "candidates": ["a", "b"]}`, key: "type"},
+		"unknown key":   {route: `{"type": "fallback", "candidates": ["a"], "minRemaining": 10}`, key: "minRemaining"},
+		"no candidates": {route: `{"type": "balance", "candidates": []}`, key: "candidates"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := config.ParseRoute([]byte(tc.route))
+			var invalid *config.Error
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, tc.key, invalid.Key)
+		})
+	}
+}
+
+func TestMerge(t *testing.T) {
+	t.Parallel()
+	merged, err := config.Merge([]byte(`{
 		"driver": "main", "level": 3, "skillPaths": ["skills", "shared"],
 		"drivers": {"main": {"type": "claude", "bin": "claude-ci"}, "cx": {"type": "codex", "bin": "codex-ci", "minRemaining": 10}}
 	}`), []byte(`{
@@ -152,33 +171,36 @@ func TestLoad(t *testing.T) {
 	assert.NotEmpty(t, cfg.Levels["a"])
 }
 
-func TestLevelStartsAtOne(t *testing.T) {
+func TestLoadReportsKey(t *testing.T) {
 	t.Parallel()
-	_, err := config.Load(filepath.Join("testdata", "valid", config.File), factories, nil)
-	require.NoError(t, err)
-	_, err = config.Load(filepath.Join("testdata", "zero-level", config.File), factories, nil)
-	var invalid *config.Error
-	require.ErrorAs(t, err, &invalid)
-	assert.Contains(t, invalid.Message, "level")
-}
-
-func TestLoadErrors(t *testing.T) {
-	t.Parallel()
-	for dir, wants := range map[string][]string{
-		"version-3":         {"docs/migration-v4.md"},
-		"local-version-3":   {"docs/migration-v4.md", config.File, config.LocalFile},
-		"removed-key":       {"stages"},
-		"unknown-driver":    {"absent"},
-		"unknown-candidate": {"absent"},
+	for dir, key := range map[string]string{
+		"removed-key":       "stages",
+		"zero-level":        "level",
+		"unknown-driver":    "driver",
+		"unknown-candidate": "drivers.pool.candidates[0]",
+		"bad-name":          "drivers.Spare",
+		"bad-level":         "drivers.main.levels[0].effort",
 	} {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
 			_, err := config.Load(filepath.Join("testdata", dir, config.File), factories, nil)
 			var invalid *config.Error
 			require.ErrorAs(t, err, &invalid)
-			for _, want := range wants {
-				assert.Contains(t, invalid.Message, want)
-			}
+			assert.Equal(t, key, invalid.Key)
+		})
+	}
+}
+
+func TestLoadUnsupportedVersion(t *testing.T) {
+	t.Parallel()
+	for dir, file := range map[string]string{"version-3": config.File, "local-version-3": config.LocalFile} {
+		t.Run(dir, func(t *testing.T) {
+			t.Parallel()
+			_, err := config.Load(filepath.Join("testdata", dir, config.File), factories, nil)
+			require.ErrorIs(t, err, config.ErrVersion)
+			var invalid *config.Error
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, filepath.Join("testdata", dir, file), invalid.File)
 		})
 	}
 }

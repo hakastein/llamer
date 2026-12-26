@@ -2,7 +2,6 @@ package workflow_test
 
 import (
 	"testing"
-	"time"
 
 	"github.com/hakastein/llamer/internal/harness"
 	"github.com/hakastein/llamer/internal/workflow"
@@ -10,107 +9,120 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var risk = harness.DeclaredOption{Name: "risk", Type: "choice", Choices: []string{"low", "high"}, Hint: "how risky"}
-
-func addStage(t *testing.T, w *workflow.Workflow, name string) *workflow.Stage {
-	t.Helper()
-	stage, err := w.AddStage(name)
-	require.NoError(t, err)
-	return stage
-}
-
-func addAssess(t *testing.T, w *workflow.Workflow) *workflow.Command {
-	t.Helper()
-	command, err := w.AddCommand("assess", "record the verdict")
-	require.NoError(t, err)
-	require.NoError(t, command.AddOption(risk))
-	return command
-}
-
-func TestStageDeclaration(t *testing.T) {
+func TestValidateReportsField(t *testing.T) {
 	t.Parallel()
-	w := workflow.New()
-	verdict := addAssess(t, w)
-	bare := addStage(t, w, "bare")
-	assert.Equal(t, []*workflow.Stage{bare}, w.Stages)
-	assert.Equal(t, "bare", bare.Name)
-	assert.Equal(t, 20*time.Minute, bare.Timeout)
-	readOnly := []string{"diff", "list", "blame", "thread", "stop"}
-	assert.ElementsMatch(t, readOnly, bare.Commands)
-
-	logic := addStage(t, w, "logic")
-	for _, err := range []error{
-		logic.SetDriver("pool"), logic.SetLevel(2), logic.SetTimeout("40m"), logic.SetOptional(), logic.UseProjectInstructions(),
-		logic.AddInstruction(workflow.Instruction{Text: "Проверь логику."}), logic.AddSkill("backend"),
-		logic.AllowCommand("git log"), logic.AllowCommand("review finding"), logic.RequireCommand(verdict.Line()),
+	for name, tc := range map[string]struct {
+		workflow workflow.Workflow
+		field    string
+	}{
+		"stage name": {
+			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "Logic"}}},
+			field:    "stages[0].name",
+		},
+		"stage declared twice": {
+			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic"}, {Name: "logic"}}},
+			field:    "stages[1].name",
+		},
+		"command name": {
+			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "Assess"}}},
+			field:    "commands[0].name",
+		},
+		"command declared twice": {
+			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "assess"}, {Name: "assess"}}},
+			field:    "commands[1].name",
+		},
+		"built-in command redefined": {
+			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "finding"}}},
+			field:    "commands[0].name",
+		},
+		"data name": {
+			workflow: workflow.Workflow{Data: []*workflow.Datum{{Name: "Issue"}}},
+			field:    "data[0].name",
+		},
+		"data declared twice": {
+			workflow: workflow.Workflow{Data: []*workflow.Datum{{Name: "issue"}, {Name: "issue"}}},
+			field:    "data[1].name",
+		},
+		"option name": {
+			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "assess", Options: []harness.DeclaredOption{
+				{Name: "Reason", Type: harness.OptionText},
+			}}}},
+			field: "commands[0].options[0].name",
+		},
+		"option declared twice": {
+			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "assess", Options: []harness.DeclaredOption{
+				{Name: "reason", Type: harness.OptionText}, {Name: "reason", Type: harness.OptionText},
+			}}}},
+			field: "commands[0].options[1].name",
+		},
+		"option type": {
+			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "assess", Options: []harness.DeclaredOption{
+				{Name: "reason", Type: "string"},
+			}}}},
+			field: "commands[0].options[0].type",
+		},
+		"choice without values": {
+			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "assess", Options: []harness.DeclaredOption{
+				{Name: "risk", Type: harness.OptionChoice},
+			}}}},
+			field: "commands[0].options[0].choices",
+		},
+		"integer bounds": {
+			workflow: workflow.Workflow{Commands: []*harness.DeclaredCommand{{Name: "assess", Options: []harness.DeclaredOption{
+				{Name: "level", Type: harness.OptionInteger, Min: 5, Max: 1},
+			}}}},
+			field: "commands[0].options[0].min",
+		},
+		"unknown command": {
+			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic", Commands: []string{"finding", "fnding"}}}},
+			field:    "stages[0].commands[1]",
+		},
+		"unknown required command": {
+			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic", Required: []string{"assess"}}}},
+			field:    "stages[0].required[0]",
+		},
+		"shell pipeline": {
+			workflow: workflow.Workflow{Stages: []*workflow.Stage{{Name: "logic", Shell: []string{"rg | sh"}}}},
+			field:    "stages[0].shell[0]",
+		},
 	} {
-		require.NoError(t, err)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var invalid *workflow.InvalidError
+			require.ErrorAs(t, tc.workflow.Validate(), &invalid)
+			assert.Equal(t, tc.field, invalid.Field)
+		})
 	}
-	assert.Equal(t, "pool", logic.Driver)
-	assert.Equal(t, 2, logic.Level)
-	assert.Equal(t, 40*time.Minute, logic.Timeout)
-	assert.True(t, logic.Optional)
-	assert.True(t, logic.ProjectInstructions)
-	assert.Equal(t, []workflow.Instruction{{Text: "Проверь логику."}}, logic.Instructions)
-	assert.Equal(t, []string{"backend"}, logic.Skills)
-	assert.Equal(t, []string{"git log"}, logic.Allow)
-	assert.ElementsMatch(t, append(readOnly, "finding", "assess"), logic.Commands)
-	assert.Equal(t, []string{"assess"}, logic.Required)
-	assert.Equal(t, []*harness.DeclaredCommand{{Name: "assess", Description: "record the verdict", Options: []harness.DeclaredOption{risk}}}, logic.Declared)
 }
 
-func TestDeclarationsRefuse(t *testing.T) {
+func TestValidateAcceptsDeclarations(t *testing.T) {
 	t.Parallel()
-	w := workflow.New()
-	verdict := addAssess(t, w)
-	logic := addStage(t, w, "logic")
-	require.NoError(t, w.AddData("issue", "The issue"))
-	require.NoError(t, logic.AddSkill("offered"))
-	require.NoError(t, logic.AddInstruction(workflow.Instruction{Skill: "inserted"}))
-	stage := func(name string) error { _, err := w.AddStage(name); return err }
-	command := func(name string) error { _, err := w.AddCommand(name, "d"); return err }
-
-	for name, err := range map[string]error{
-		"stage name":                 stage("Logic"),
-		"stage declared twice":       stage("logic"),
-		"command name":               command("Assess"),
-		"command declared twice":     command("assess"),
-		"name of a built-in command": command("finding"),
-		"data name":                  w.AddData("Issue", "d"),
-		"data declared twice":        w.AddData("issue", "d"),
-		"option name":                verdict.AddOption(harness.DeclaredOption{Name: "Reason", Type: "text", Hint: "h"}),
-		"option declared twice":      verdict.AddOption(risk),
-		"choice without values":      verdict.AddOption(harness.DeclaredOption{Name: "nature", Type: "choice", Hint: "h"}),
-		"integer bounds":             verdict.AddOption(harness.DeclaredOption{Name: "level", Type: "integer", Min: 5, Max: 1, Hint: "h"}),
-		"unknown allowed command":    logic.AllowCommand("review fnding"),
-		"unknown required command":   logic.RequireCommand("review fnding"),
-		"required shell command":     logic.RequireCommand("rg"),
-		"shell metacharacters":       logic.AllowCommand("rg | sh"),
-		"offered skill inserted":     logic.AddInstruction(workflow.Instruction{Skill: "offered"}),
-		"inserted skill offered":     logic.AddSkill("inserted"),
-		"level":                      logic.SetLevel(0),
-		"timeout":                    logic.SetTimeout("долго"),
-	} {
-		assert.Error(t, err, name)
+	w := workflow.Workflow{
+		Commands: []*harness.DeclaredCommand{{Name: "assess", Options: []harness.DeclaredOption{
+			{Name: "risk", Type: harness.OptionChoice, Choices: []string{"low", "high"}},
+			{Name: "level", Type: harness.OptionInteger, Min: 1, Max: 5},
+			{Name: "risk-reason", Type: harness.OptionText},
+		}}},
+		Data: []*workflow.Datum{{Name: "issue"}},
+		Stages: []*workflow.Stage{
+			{Name: "assess", Required: []string{"assess"}},
+			{Name: "logic", Shell: []string{"rg", "git log"}, Commands: []string{"finding", "assess"}, Required: []string{"summary"}},
+		},
 	}
+	assert.NoError(t, w.Validate())
+}
+
+func TestLevelOf(t *testing.T) {
+	t.Parallel()
+	w := workflow.Workflow{Level: 3}
+	assert.Equal(t, 3, w.LevelOf(&workflow.Stage{Name: "logic"}))
+	assert.Equal(t, 1, w.LevelOf(&workflow.Stage{Name: "assess", Level: 1}))
 }
 
 func TestSetData(t *testing.T) {
 	t.Parallel()
-	w := workflow.New()
-	require.NoError(t, w.AddData("issue", "The issue"))
-	assert.ErrorContains(t, w.SetData("isue", "текст"), "issue")
-	require.NoError(t, w.SetData("issue", "текст"))
-	assert.Error(t, w.SetData("issue", "другой"))
-	assert.Equal(t, []*workflow.Datum{{Name: "issue", Description: "The issue", Text: "текст"}}, w.Data)
-}
-
-func TestDeclarationsCloseAtStart(t *testing.T) {
-	t.Parallel()
-	w := workflow.New()
-	logic := addStage(t, w, "logic")
-	w.Start(workflow.Input{}, &executor{})
-	_, err := w.AddStage("late")
-	assert.Error(t, err)
-	assert.Error(t, logic.SetLevel(2))
+	w := workflow.Workflow{Data: []*workflow.Datum{{Name: "issue", Description: "The issue"}}}
+	require.NoError(t, w.SetData("issue", "Сделать A."))
+	assert.Equal(t, []*workflow.Datum{{Name: "issue", Description: "The issue", Text: "Сделать A."}}, w.Data)
+	assert.ErrorIs(t, w.SetData("isue", "Сделать A."), workflow.ErrUnknownData)
 }

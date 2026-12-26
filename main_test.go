@@ -128,9 +128,9 @@ func (r *runResult) list(key string) []any {
 	return l
 }
 
-func gapIDs(r *runResult) []string {
+func gapIDs(r *runResult, key string) []string {
 	var ids []string
-	for _, g := range r.list("gaps") {
+	for _, g := range r.list(key) {
 		ids = append(ids, g.(obj)["id"].(string))
 	}
 	slices.Sort(ids)

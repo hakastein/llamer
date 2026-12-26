@@ -4,11 +4,20 @@ import (
 	"context"
 
 	"github.com/hakastein/llamer/internal/config"
+	"github.com/hakastein/llamer/internal/harness"
 	"github.com/hakastein/llamer/internal/materials"
 	artifacts "github.com/hakastein/llamer/internal/reviewartifacts"
 	"github.com/hakastein/llamer/internal/workflow"
 	"github.com/hakastein/smith/router"
 	"github.com/hakastein/smith/skills"
+)
+
+// Причины срыва, которые назначает LLaMer; остальные приходят от драйвера.
+const (
+	ReasonNotReady   = "профиль не готов"
+	ReasonNoLevel    = "у профиля маршрута нет такого уровня"
+	ReasonLostWrites = "запись не дошла до журнала"
+	ReasonNoCommand  = "обязательная команда не вызвана"
 )
 
 // Runner выполняет запуски этапов агентами.
@@ -19,11 +28,10 @@ type Runner struct {
 	Materials *materials.Materials
 	Library   *skills.Library
 	Config    *config.Config
-	// SharedDir — каталог файлов общей части контекста: по одному на набор из целого диффа и всех тредов.
-	SharedDir string
+	Commands  []*harness.DeclaredCommand // объявленные процессом
+	SharedDir string                     // файлы общей части контекста
 }
 
-// Execute выполняет один запуск этапа. Ошибка — сбой LLaMer; срыв этапа — Execution.Failure.
-func (r *Runner) Execute(ctx context.Context, l workflow.Launch, responding func()) (workflow.Execution, error) {
+func (r *Runner) Execute(ctx context.Context, task workflow.Task, responding func()) (workflow.Execution, error) {
 	return workflow.Execution{}, nil
 }

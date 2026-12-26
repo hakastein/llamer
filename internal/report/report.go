@@ -56,7 +56,7 @@ func riskNote(assessment *domain.Assessment, scale int, signals materials.Signal
 	return strings.Join(parts, "\n")
 }
 
-// FailureFor переводит ошибку Finish в срыв запуска.
+// FailureFor — срыв ревью: у *workflow.StageError своя причина, у остального — script.
 func FailureFor(err error) Failure { return Failure{} }
 
 func files(n int) string {

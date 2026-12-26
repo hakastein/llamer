@@ -40,7 +40,13 @@ type DeclaredCommand struct {
 	Options     []DeclaredOption `json:"options"`
 }
 
-// DeclaredOption — поле объявленной команды. Type — choice, integer или text.
+const (
+	OptionChoice  = "choice"
+	OptionInteger = "integer"
+	OptionText    = "text"
+)
+
+// DeclaredOption — поле объявленной команды. Type — одно из Option….
 type DeclaredOption struct {
 	Name    string   `json:"name"`
 	Type    string   `json:"type"`

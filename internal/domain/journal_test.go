@@ -32,3 +32,16 @@ func TestRestartDropsStageRecordsAndKeepsNumbers(t *testing.T) {
 	assert.False(t, state.FindingByID(2).Refuted)
 	assert.Empty(t, state.Commands)
 }
+
+func TestOnlyKeepsNumbers(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, stage := range []string{"logic", "quality"} {
+		require.NoError(t, domain.OpenJournal(dir, stage).Append(&domain.FindingEvent{Meta: domain.Meta{Stage: stage}}))
+	}
+	state := domain.ReadRunState(dir).Only("quality")
+	require.Len(t, state.Findings, 1)
+	assert.Equal(t, "quality", state.Findings[0].Stage)
+	assert.Equal(t, 2, state.Findings[0].ID)
+	assert.Nil(t, state.FindingByID(1))
+}

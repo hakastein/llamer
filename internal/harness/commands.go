@@ -184,6 +184,9 @@ var Commands = []*Command{
 
 func init() { commandByName(Commands, "batch").build = batch }
 
+// ReadCommands — команды, которые печатают ответ, и stop: доступны каждому этапу.
+var ReadCommands []string
+
 // WriteCommands — команды, которые пишут в журнал: все, кроме печатающих ответ.
 var WriteCommands = func() []string {
 	var out []string

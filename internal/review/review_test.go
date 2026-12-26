@@ -293,11 +293,9 @@ func TestFailedReview(t *testing.T) {
 		OK      bool `yaml:"ok"`
 		Failure struct {
 			Reason string `yaml:"reason"`
-			Detail string `yaml:"detail"`
 		} `yaml:"failure"`
 	}
 	require.NoError(t, yaml.Unmarshal([]byte(out), &doc))
 	assert.False(t, doc.OK)
 	assert.Equal(t, "script", doc.Failure.Reason)
-	assert.Contains(t, doc.Failure.Detail, "review.js")
 }

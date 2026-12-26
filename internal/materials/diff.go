@@ -224,10 +224,20 @@ func (d *Diff) OldPathOf(file string) string {
 	return file
 }
 
-// Status — что стало с файлом: added, modified, deleted или renamed.
-func (d *Diff) Status(file string) string { return "" }
+// Status — что стало с файлом.
+type Status string
 
-// Only — дифф файлов, подходящих под маски; всегда новый *Diff: целый дифф отличают от части по указателю.
+const (
+	StatusAdded    Status = "added"
+	StatusModified Status = "modified"
+	StatusDeleted  Status = "deleted"
+	StatusRenamed  Status = "renamed"
+)
+
+func (d *Diff) Status(file string) Status { return "" }
+
+// Only — дифф файлов, подходящих под маски; неверная маска — doublestar.ErrBadPattern.
+// Возвращает всегда новый *Diff: целый дифф отличают от части по указателю.
 func (d *Diff) Only(masks ...string) (*Diff, error) {
 	return &Diff{Added: newSide(), Removed: newSide()}, nil
 }

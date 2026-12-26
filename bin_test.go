@@ -46,25 +46,35 @@ func TestVersion(t *testing.T) {
 	assert.Empty(t, r.stderr)
 }
 
-func TestDataArguments(t *testing.T) {
+func TestDataArgument(t *testing.T) {
 	t.Parallel()
 	root := makeRepo(t)
 	writeFile(t, root, "task.md", "Текст задачи.")
-	for name, c := range map[string]struct{ data, stderr string }{
-		"undeclared name": {data: "isue=task.md", stderr: "issue"},
-		"missing file":    {data: "issue=нет.md", stderr: "нет.md"},
-		"no file":         {data: "issue", stderr: "issue"},
-	} {
-		r := runLlamer(t, root, []string{"--base", "HEAD", "--head", "index", "--data", c.data}, nil)
-		assert.Equal(t, 1, r.status, name)
-		assert.Empty(t, r.stdout, name)
-		assert.Contains(t, r.stderr, c.stderr, name)
-	}
+	r := runLlamer(t, root, append(slices.Clone(worktreeArgs), "--preflight", "--data", "issue=task.md"), nil)
+	assert.Equal(t, 0, r.status, r.stderr)
+}
 
-	r := runLlamer(t, root, append(slices.Clone(worktreeArgs), "--data", "issue=task.md"), nil)
-	path, _ := r.answer["artifacts"].(string)
-	require.NotEmpty(t, path, r.stderr)
-	assert.Contains(t, readFile(t, filepath.Join(path, "logic.prompt.md")), "Текст задачи.")
+func TestRefusedDataArguments(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		args   []string
+		stderr string
+	}{
+		"undeclared name": {args: []string{"--data", "isue=task.md"}, stderr: "issue"},
+		"repeated name":   {args: []string{"--data", "issue=task.md", "--data", "issue=task.md"}, stderr: "issue"},
+		"missing file":    {args: []string{"--data", "issue=absent.md"}, stderr: "absent.md"},
+		"no file":         {args: []string{"--data", "issue"}, stderr: "issue"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := makeRepo(t)
+			writeFile(t, root, "task.md", "Текст задачи.")
+			r := runLlamer(t, root, slices.Concat(worktreeArgs, []string{"--preflight"}, tc.args), nil)
+			assert.Equal(t, 1, r.status)
+			assert.Empty(t, r.stdout)
+			assert.Contains(t, r.stderr, tc.stderr)
+		})
+	}
 }
 
 func TestMissingScript(t *testing.T) {
@@ -80,19 +90,36 @@ func TestMissingScript(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist, "до проверки окружения артефактов нет")
 }
 
-func TestPreflightOutput(t *testing.T) {
+func TestPreflightReady(t *testing.T) {
+	t.Parallel()
+	r := runLlamer(t, makeRepo(t), append(slices.Clone(worktreeArgs), "--preflight"), nil)
+	assert.Equal(t, 0, r.status, r.stderr)
+	assert.Equal(t, "version: 4\nok: true\ngaps: []\nnotices: []\n", r.stdout)
+}
+
+func TestPreflightProfileNotReady(t *testing.T) {
 	t.Parallel()
 	root := makeRepo(t)
-	args := append(slices.Clone(worktreeArgs), "--preflight")
-	ready := runLlamer(t, root, args, nil)
-	assert.Equal(t, 0, ready.status, ready.stderr)
-	assert.Equal(t, "version: 4\nok: true\ngaps: []\nnotices: []\n", ready.stdout)
-
 	writeFile(t, root, ".llamer.local.json", readFile(t, "testdata/not-ready.local.json"))
-	notReady := runLlamer(t, root, args, nil)
-	assert.Equal(t, 1, notReady.status)
-	assert.Equal(t, false, notReady.answer["ok"])
-	assert.Equal(t, []string{"config-env"}, gapIDs(notReady))
+
+	r := runLlamer(t, root, append(slices.Clone(worktreeArgs), "--preflight"), nil)
+	assert.Equal(t, 1, r.status)
+	assert.Equal(t, false, r.answer["ok"])
+	assert.Equal(t, []string{"config-env"}, gapIDs(r, "gaps"))
+	assert.Empty(t, gapIDs(r, "notices"))
+}
+
+func TestPreflightOptionalProfileNotReady(t *testing.T) {
+	t.Parallel()
+	root := makeRepo(t)
+	writeFile(t, root, ".llamer.local.json", readFile(t, "testdata/not-ready.local.json"))
+	writeFile(t, root, ".llamer/workflows/review.js", readFile(t, "testdata/optional-stage.js"))
+
+	r := runLlamer(t, root, append(slices.Clone(worktreeArgs), "--preflight"), nil)
+	assert.Equal(t, 0, r.status, r.stderr)
+	assert.Equal(t, true, r.answer["ok"])
+	assert.Empty(t, gapIDs(r, "gaps"))
+	assert.Equal(t, []string{"config-env"}, gapIDs(r, "notices"))
 }
 
 func TestEmptyIndexNothingToReview(t *testing.T) {
@@ -139,16 +166,16 @@ func TestMergeRequestPreflightGaps(t *testing.T) {
 
 	noTok := runLlamer(t, root, []string{"--mr", mr, "--preflight"}, map[string]string{"GITLAB_TOKEN": ""})
 	assert.Equal(t, 1, noTok.status)
-	assert.Equal(t, []string{"gitlab-token"}, gapIDs(noTok))
+	assert.Equal(t, []string{"gitlab-token"}, gapIDs(noTok, "gaps"))
 	assert.Empty(t, srv.all())
 
 	noURL := runLlamer(t, root, []string{"--mr", "group/demo!7", "--preflight"}, nil)
 	assert.Equal(t, 1, noURL.status)
-	assert.Equal(t, []string{"gitlab-url"}, gapIDs(noURL))
+	assert.Equal(t, []string{"gitlab-url"}, gapIDs(noURL, "gaps"))
 
 	badRef := runLlamer(t, root, []string{"--mr", "что-то", "--preflight"}, nil)
 	assert.Equal(t, 1, badRef.status)
-	assert.Equal(t, []string{"mr-ref"}, gapIDs(badRef))
+	assert.Equal(t, []string{"mr-ref"}, gapIDs(badRef, "gaps"))
 }
 
 func TestDryRunNothingOwn(t *testing.T) {

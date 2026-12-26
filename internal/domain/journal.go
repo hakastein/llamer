@@ -326,6 +326,9 @@ func (s *State) Kept() []*Finding {
 
 func (s *State) FindingByID(id int) *Finding { return s.byID[id] }
 
+// Only — состояние с записями названных этапов; номера находок прежние.
+func (s *State) Only(stages ...string) *State { return &State{} }
+
 // HideStages — состояние без находок этих этапов; номера остальных находок не меняются.
 func (s *State) HideStages(stages []string) *State {
 	var kept []*Finding

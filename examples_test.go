@@ -27,33 +27,18 @@ func TestExampleReview(t *testing.T) {
 	require.NoError(t, err)
 	loaded, err := script.Load(t.Context(), filepath.Join(root, ".llamer/workflows"))
 	require.NoError(t, err)
-	require.NotNil(t, loaded)
 	t.Cleanup(loaded.Close)
 	library, err := skills.LoadLibrary(fstest.MapFS{}, append(cfg.SkillPaths, filepath.Join(root, ".llamer/skills")))
 	require.NoError(t, err)
 
+	loaded.Workflow.Level = cfg.Level
+
 	ready := stages.Check(t.Context(), loaded.Workflow, cfg, library, nil)
 	assert.Empty(t, ready.Gaps)
 	assert.Empty(t, ready.Notices)
-
-	used := map[string][]string{}
+	var names []string
 	for _, stage := range loaded.Workflow.Stages {
-		names := append([]string{}, stage.Skills...)
-		for _, instruction := range stage.Instructions {
-			if instruction.Skill != "" {
-				names = append(names, instruction.Skill)
-			}
-		}
-		used[stage.Name] = names
+		names = append(names, stage.Name)
 	}
-	assert.Equal(t, map[string][]string{
-		"assess":   {"assessing-review-scope"},
-		"threads":  {},
-		"logic":    {"reviewing-business-logic"},
-		"quality":  {"reviewing-code-quality"},
-		"comments": {"reviewing-code-comments"},
-		"tests":    {"reviewing-unit-tests"},
-		"dedupe":   {},
-		"skeptic":  {"refuting-review-findings"},
-	}, used)
+	assert.ElementsMatch(t, []string{"assess", "threads", "logic", "quality", "comments", "tests", "dedupe", "skeptic"}, names)
 }

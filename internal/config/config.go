@@ -208,10 +208,15 @@ func (c *Config) WithPrices(catalog prices.Catalog) (*router.Graph, error) {
 	return router.Compile(nodes, c.factories)
 }
 
-// Error — конфиг не годится; текст читает человек.
-type Error struct{ Message string }
+// Error — конфиг не годится. Key — ключ с ошибкой: «drivers.main.levels»; пуст, когда негоден весь файл.
+type Error struct {
+	File, Key string
+	Err       error
+}
 
-func (e *Error) Error() string { return e.Message }
+func (e *Error) Error() string { return e.Err.Error() }
+
+func (e *Error) Unwrap() error { return e.Err }
 
 // `allow` в схеме — слова без метасимволов оболочки: разрешение префиксное, `;` и `|` разрешили бы любую цепочку.
 //
@@ -304,7 +309,7 @@ func (r reader) fail(path, message string) {
 	if path != "" {
 		path += ": "
 	}
-	panic(&Error{r.file + ": " + path + message})
+	panic(&Error{Err: errors.New(r.file + ": " + path + message)})
 }
 
 // `${VAR}` и `~` раскрываются: каталог скиллов и каталоги входа у CI и у
@@ -643,7 +648,7 @@ func Parse(data []byte, order []string, file string, factories router.Factories,
 	r := reader{source}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
-		return nil, &Error{fmt.Sprintf("%s: не читается как JSON (%s)", source, err)}
+		return nil, &Error{Err: fmt.Errorf("%s: не читается как JSON (%s)", source, err)}
 	}
 	if err := r.validate(schema, doc); err != nil {
 		return nil, err
@@ -759,37 +764,60 @@ func stageOrder(data []byte) []string {
 	return keys
 }
 
-// Profile — профиль из `drivers`: узел графа и лестница уровней.
-type Profile struct {
-	Node   router.Node
-	Levels []Level
+// ErrVersion — версия конфига не поддерживается.
+var ErrVersion = errors.New("версия конфига не поддерживается: переход описан в docs/migration-v4.md")
+
+// UnsetError — значение ссылается на переменную окружения, которой нет.
+type UnsetError struct{ Name string }
+
+func (e *UnsetError) Error() string { return "" }
+
+// Env раскрывает значения конфига.
+type Env struct {
+	Vars map[string]string
+	Dir  string // каталог конфига, от него считаются относительные пути
 }
 
-// ReadProfile читает профиль `drivers.<name>`; dir — каталог конфига.
-func ReadProfile(name string, raw []byte, factories router.Factories, env map[string]string, dir string) (*Profile, error) {
+// Expand подставляет ${VAR}.
+func (e Env) Expand(text string) (string, error) { return "", nil }
+
+// Path раскрывает ${VAR} и ~ и возвращает полный путь.
+func (e Env) Path(text string) (string, error) { return "", nil }
+
+// Prices — адрес http(s) или полный путь справочника цен; пусто — справочник LiteLLM.
+func (e Env) Prices(source string) (string, error) { return "", nil }
+
+type Profile struct {
+	Type         string
+	Settings     drivers.Settings
+	MinRemaining float64
+	Levels       []Level
+	Gaps         []drivers.Gap
+}
+
+func ParseProfile(data []byte, factories router.Factories, env Env) (*Profile, error) {
 	return &Profile{}, nil
 }
 
-// ReadRoute читает маршрут `drivers.<name>` типа fallback или balance.
-func ReadRoute(name string, raw []byte) (router.Node, error) { return router.Node{}, nil }
+type Route struct {
+	Type       string
+	Candidates []string
+	Scope      router.Scope
+}
 
-// ExpandPath раскрывает `${VAR}` и `~`; относительный путь считается от dir.
-func ExpandPath(path string, env map[string]string, dir string) (string, error) { return "", nil }
+func ParseRoute(data []byte) (*Route, error) { return &Route{}, nil }
 
-// ReadPrices — адрес или путь справочника цен из ключа `prices`; пустой source — адрес по умолчанию.
-func ReadPrices(source string, env map[string]string, dir string) (string, error) { return "", nil }
-
-// Overlay накладывает личный конфиг на конфиг проекта.
-func Overlay(project, local []byte) ([]byte, error) { return nil, nil }
+// Merge накладывает личный конфиг на конфиг проекта.
+func Merge(project, local []byte) ([]byte, error) { return nil, nil }
 
 func readJSON(file string) ([]byte, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
-		return nil, &Error{fmt.Sprintf("%s: не читается (%s)", file, err)}
+		return nil, &Error{Err: fmt.Errorf("%s: не читается (%s)", file, err)}
 	}
 	if !json.Valid(data) {
 		var v any
-		return nil, &Error{fmt.Sprintf("%s: не читается как JSON (%s)", file, json.Unmarshal(data, &v))}
+		return nil, &Error{Err: fmt.Errorf("%s: не читается как JSON (%s)", file, json.Unmarshal(data, &v))}
 	}
 	return data, nil
 }
@@ -827,7 +855,7 @@ func mergeLocal(data, patch []byte) ([]byte, error) {
 // Load — конфиг проекта с наложенным `.llamer.local.json` из того же каталога; проверяется итог.
 func Load(file string, factories router.Factories, env map[string]string) (*Config, error) {
 	if _, err := os.Stat(file); err != nil {
-		return nil, &Error{"конфиг " + file + " не найден: создайте " + File + " в корне проекта или передайте --config"}
+		return nil, &Error{Err: errors.New("конфиг " + file + " не найден: создайте " + File + " в корне проекта или передайте --config")}
 	}
 	local := filepath.Join(filepath.Dir(file), LocalFile)
 	data, err := readJSON(file)
@@ -843,7 +871,7 @@ func Load(file string, factories router.Factories, env map[string]string) (*Conf
 	}
 	merged, err := mergeLocal(data, patch)
 	if err != nil {
-		return nil, &Error{fmt.Sprintf("%s + %s: не накладывается (%s)", file, local, err)}
+		return nil, &Error{Err: fmt.Errorf("%s + %s: не накладывается (%s)", file, local, err)}
 	}
 	return Parse(merged, append(stageOrder(data), stageOrder(patch)...), file, factories, env, file+" + "+local)
 }

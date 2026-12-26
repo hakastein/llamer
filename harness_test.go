@@ -93,30 +93,23 @@ func findingArgs(line string) []string {
 		"--text", "текст", "--severity", "major", "--severity-reason", "вес", "--related", "src/A.php:" + line}
 }
 
+var assessCommand = []obj{{
+	"name": "assess", "description": "record the verdict on the request",
+	"options": []obj{
+		{"name": "risk", "type": "choice", "choices": []string{"low", "high"}, "hint": "how risky the change is"},
+		{"name": "level", "type": "integer", "min": 1, "max": 5, "hint": "how deep the review goes"},
+		{"name": "risk-reason", "type": "text", "hint": "what justifies the risk"},
+	},
+}}
+
 func TestHarnessDeclaredCommand(t *testing.T) {
 	t.Parallel()
-	s := stage(t, []string{"assess", "batch"}, stageOpts{declared: []obj{{
-		"name": "assess", "description": "record the verdict on the request",
-		"options": []obj{
-			{"name": "risk", "type": "choice", "choices": []string{"low", "high"}, "hint": "how risky the change is"},
-			{"name": "level", "type": "integer", "min": 1, "max": 5, "hint": "how deep the review goes"},
-			{"name": "risk-reason", "type": "text", "hint": "what justifies the risk"},
-		},
-	}}})
+	s := stage(t, []string{"assess", "batch"}, stageOpts{declared: assessCommand})
 
 	help := s.call("--help").stdout
 	for _, want := range []string{"assess", "record the verdict", "--risk", "how deep the review goes", "--risk-reason"} {
 		assert.Contains(t, help, want)
 	}
-
-	for _, refused := range []struct{ risk, level, reason string }{
-		{"medium", "4", "r"}, {"high", "6", "r"}, {"high", "deep", "r"}, {"high", "4", ""},
-	} {
-		c := s.call("assess", "--risk", refused.risk, "--level", refused.level, "--risk-reason", refused.reason)
-		assert.Equal(t, 1, c.status, "%v", refused)
-		assert.NotEmpty(t, c.stderr)
-	}
-	assert.Empty(t, s.state().Commands)
 
 	valid := s.call("assess", "--risk", "high", "--level", "4", "--risk-reason", "меняет оплату")
 	assert.Equal(t, 0, valid.status, valid.stderr)
@@ -134,6 +127,25 @@ func TestHarnessDeclaredCommand(t *testing.T) {
 	assert.Equal(t, "logic", recorded[0].Stage)
 	assert.Equal(t, map[string]any{"risk": "high", "level": 4.0, "riskReason": "меняет оплату"}, recorded[0].Values)
 	assert.Equal(t, map[string]any{"risk": "low", "level": 2.0, "riskReason": "только текст"}, recorded[1].Values)
+}
+
+func TestHarnessDeclaredCommandRefusesInput(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"unknown choice":  {"--risk", "medium", "--level", "4", "--risk-reason", "r"},
+		"level above max": {"--risk", "high", "--level", "6", "--risk-reason", "r"},
+		"level below min": {"--risk", "high", "--level", "0", "--risk-reason", "r"},
+		"level is a word": {"--risk", "high", "--level", "deep", "--risk-reason", "r"},
+		"empty text":      {"--risk", "high", "--level", "4", "--risk-reason", ""},
+		"missing option":  {"--risk", "high", "--level", "4"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := stage(t, []string{"assess"}, stageOpts{declared: assessCommand})
+			assert.Equal(t, 1, s.call(append([]string{"assess"}, args...)...).status)
+			assert.Empty(t, s.state().Commands)
+		})
+	}
 }
 
 func TestHarnessFindingOnChangedLine(t *testing.T) {

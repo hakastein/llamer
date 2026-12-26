@@ -2,11 +2,11 @@ package script_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
-	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/hakastein/llamer/internal/domain"
 	"github.com/hakastein/llamer/internal/harness"
@@ -17,173 +17,251 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func scriptDir(t *testing.T, name string) string {
+type executorFunc func(ctx context.Context, task workflow.Task, responding func()) (workflow.Execution, error)
+
+func (f executorFunc) Execute(ctx context.Context, task workflow.Task, responding func()) (workflow.Execution, error) {
+	return f(ctx, task, responding)
+}
+
+func load(t *testing.T, dir string) *script.Script {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("testdata", name))
+	loaded, err := script.Load(t.Context(), dir)
 	require.NoError(t, err)
-	return dir
+	t.Cleanup(loaded.Close)
+	return loaded
 }
 
-func load(t *testing.T, name string) *script.Script {
-	t.Helper()
-	s, err := script.Load(t.Context(), scriptDir(t, name))
+func TestLoad(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.Abs("testdata/declarations")
 	require.NoError(t, err)
-	require.NotNil(t, s)
-	t.Cleanup(s.Close)
-	return s
-}
 
-func readFile(t *testing.T, path ...string) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(append([]string{"testdata"}, path...)...))
-	require.NoError(t, err)
-	return string(data)
-}
-
-// executor: logic пишет в журнал две находки, две оценки и закрытый тред, tests срывается, skeptic выносит вердикты.
-type executor struct {
-	journalDir string
-
-	mu       sync.Mutex
-	launches map[string]workflow.Launch
-}
-
-func (e *executor) Execute(_ context.Context, l workflow.Launch, _ func()) (workflow.Execution, error) {
-	e.mu.Lock()
-	e.launches[l.Name] = l
-	e.mu.Unlock()
-	meta := domain.Meta{Stage: l.Name}
-	events := map[string][]domain.Event{
-		"logic": {
-			&domain.FindingEvent{Meta: meta, File: "src/a.go", Line: 3, LineEnd: 3, Severity: "major", Text: "первая"},
-			&domain.FindingEvent{Meta: meta, File: "src/a.go", Line: 3, LineEnd: 3, Severity: "major", Text: "вторая"},
-			&domain.Command{Meta: meta, Command: "assess", Values: map[string]any{"reason": "первый"}},
-			&domain.Command{Meta: meta, Command: "assess", Values: map[string]any{"reason": "второй"}},
-			&domain.Resolve{Meta: meta, ID: "t1", Reason: "исправлено"},
+	assert.Equal(t, &workflow.Workflow{
+		Commands: []*harness.DeclaredCommand{{Name: "assess", Description: "record the verdict", Options: []harness.DeclaredOption{
+			{Name: "risk", Type: harness.OptionChoice, Choices: []string{"low", "high"}, Hint: "how risky"},
+			{Name: "level", Type: harness.OptionInteger, Min: 1, Max: 5, Hint: "how deep"},
+			{Name: "reason", Type: harness.OptionText, Hint: "why"},
+		}}},
+		Data: []*workflow.Datum{{Name: "issue", Description: "The issue"}},
+		Stages: []*workflow.Stage{
+			{Name: "assess", Commands: []string{"assess"}},
+			{
+				Name: "logic", Route: "pool", Level: 2, Timeout: 40 * time.Minute, Optional: true, ProjectInstructions: true,
+				Instructions: []workflow.Instruction{
+					{Text: "Отвечай по-русски."}, {File: filepath.Join(dir, "prompts/logic.md")}, {Skill: "reviewing"},
+				},
+				Skills: []string{"backend"}, Shell: []string{"rg"}, Commands: []string{"finding"}, Required: []string{"assess", "summary"},
+			},
 		},
-		"skeptic": {
-			&domain.Verdict{Meta: meta, ID: 1, Refuted: true, Reason: "проверено"},
-			&domain.Dupe{Meta: meta, ID: 2, Of: 1, Reason: "то же"},
-		},
+	}, load(t, dir).Workflow)
+}
+
+func TestLoadInvalidDeclaration(t *testing.T) {
+	t.Parallel()
+	_, err := script.Load(t.Context(), "testdata/errors/invalid")
+	var scriptErr *script.Error
+	require.ErrorAs(t, err, &scriptErr)
+	assert.Equal(t, 4, scriptErr.Line)
+	var invalid *workflow.InvalidError
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "stages[1].name", invalid.Field)
+}
+
+func TestLoadRefusedArgument(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []string{"outside", "zero-level", "bad-timeout"} {
+		t.Run(dir, func(t *testing.T) {
+			t.Parallel()
+			_, err := script.Load(t.Context(), filepath.Join("testdata/errors", dir))
+			var scriptErr *script.Error
+			require.ErrorAs(t, err, &scriptErr)
+			assert.Equal(t, script.File, scriptErr.File)
+			assert.Equal(t, 3, scriptErr.Line)
+		})
 	}
-	for _, event := range events[l.Name] {
-		if err := domain.OpenJournal(e.journalDir, l.Name).Append(event); err != nil {
-			return workflow.Execution{}, err
+}
+
+func TestRun(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tasks := make(chan workflow.Task, 3)
+	executor := executorFunc(func(_ context.Context, task workflow.Task, _ func()) (workflow.Execution, error) {
+		tasks <- task
+		journal, meta := domain.OpenJournal(dir, task.Name), domain.Meta{Stage: task.Name}
+		switch task.Name {
+		case "logic":
+			return workflow.Execution{}, errors.Join(
+				journal.Append(&domain.FindingEvent{Meta: meta, Text: "первая"}),
+				journal.Append(&domain.FindingEvent{Meta: meta, Text: "вторая"}),
+				journal.Append(&domain.Resolve{Meta: meta, ID: "t1", Reason: "исправлено"}),
+			)
+		case "skeptic":
+			return workflow.Execution{}, journal.Append(&domain.Verdict{Meta: meta, ID: 1, Reason: "проверено"})
 		}
+		return workflow.Execution{}, nil
+	})
+	loaded := load(t, "testdata/run")
+	require.Len(t, loaded.Workflow.Stages, 3)
+	loaded.Workflow.Level = 1
+	require.NoError(t, loaded.Workflow.SetData("issue", "Сделать A."))
+	review := workflow.NewReview(loaded.Workflow, executor, dir)
+	m := &materials.Materials{
+		Diff:    materials.NewDiff("", []string{"src/a.go"}, nil, "", nil),
+		Threads: []materials.Thread{{ID: "t1", Ours: true}},
 	}
-	if l.Name == "tests" {
-		return workflow.Execution{Failure: &workflow.Failure{Reason: "timeout"}}, nil
+
+	require.NoError(t, loaded.Run(review, m))
+	close(tasks)
+	var got []workflow.Task
+	for task := range tasks {
+		got = append(got, task)
 	}
-	return workflow.Execution{}, nil
-}
-
-func start(t *testing.T, w *workflow.Workflow) (*workflow.Review, *executor, *materials.Materials) {
-	t.Helper()
-	diff, err := materials.FromText(readFile(t, "review", "change.diff"), strings.Repeat("1", 40), nil)
-	require.NoError(t, err)
-	m := &materials.Materials{Diff: diff, Threads: []materials.Thread{{ID: "t1", Ours: true}}}
-	e := &executor{journalDir: t.TempDir(), launches: map[string]workflow.Launch{}}
-	return w.Start(workflow.Input{Materials: m, JournalDir: e.journalDir, Level: 1}, e), e, m
-}
-
-func TestDeclarations(t *testing.T) {
-	t.Parallel()
-	got := load(t, "declarations").Workflow
-
-	want := workflow.New()
-	verdict, err := want.AddCommand("assess", "record the verdict")
-	require.NoError(t, err)
-	_, err = want.AddStage("bare")
-	require.NoError(t, err)
-	logic, err := want.AddStage("logic")
-	require.NoError(t, err)
-	for _, err := range []error{
-		verdict.AddOption(harness.DeclaredOption{Name: "risk", Type: "choice", Choices: []string{"low", "high"}, Hint: "how risky"}),
-		verdict.AddOption(harness.DeclaredOption{Name: "level", Type: "integer", Min: 1, Max: 5, Hint: "how deep"}),
-		verdict.AddOption(harness.DeclaredOption{Name: "reason", Type: "text", Hint: "why"}),
-		want.AddData("issue", "The issue"),
-		logic.AddInstruction(workflow.Instruction{Text: "Отвечай по-русски."}),
-		logic.AddInstruction(workflow.Instruction{Text: readFile(t, "declarations", "prompts", "logic.md")}),
-		logic.AddInstruction(workflow.Instruction{MissingFile: filepath.Join(scriptDir(t, "declarations"), "prompts", "absent.md")}),
-		logic.AddInstruction(workflow.Instruction{Skill: "reviewing"}),
-		logic.AddSkill("backend"), logic.AllowCommand("rg"), logic.AllowCommand("review finding"),
-		logic.RequireCommand(verdict.Line()), logic.RequireCommand("review summary"),
-		logic.UseProjectInstructions(), logic.SetDriver("pool"), logic.SetLevel(2), logic.SetTimeout("40m"), logic.SetOptional(),
-	} {
-		require.NoError(t, err)
-	}
-	assert.Equal(t, want.Stages, got.Stages)
-	assert.Equal(t, want.Data, got.Data)
-}
-
-func TestReview(t *testing.T) {
-	t.Parallel()
-	s := load(t, "review")
-	require.NoError(t, s.Workflow.SetData("issue", "Сделать A."))
-	review, e, m := start(t, s.Workflow)
-	require.NoError(t, s.Run(review))
-	out, err := review.Finish(nil)
-	require.NoError(t, err)
-
+	state := review.State()
+	require.Len(t, state.Findings, 2)
+	logic, tests, skeptic := loaded.Workflow.Stages[0], loaded.Workflow.Stages[1], loaded.Workflow.Stages[2]
 	issue := []*workflow.Datum{{Name: "issue", Description: "The issue", Text: "Сделать A."}}
-	logic, tests, skeptic := e.launches["logic"], e.launches["tests"], e.launches["skeptic"]
-	assert.Contains(t, logic.Place, "review.js:")
-	assert.Equal(t, []int{3, 1, 1}, []int{logic.Level, tests.Level, skeptic.Level})
-	assert.Equal(t, []string{"Общее.", "Своё."}, logic.Instructions)
-	assert.Equal(t, []string{"Общее."}, tests.Instructions)
-	assert.Equal(t, issue, logic.Data)
-	assert.Equal(t, issue, tests.Data)
-	assert.Equal(t, m.Threads, logic.Threads)
-	assert.Empty(t, tests.Threads)
-	for _, launch := range []workflow.Launch{logic, tests} {
-		require.Len(t, launch.Diffs, 1)
-		assert.Same(t, m.Diff, launch.Diffs[0])
-	}
-	require.Len(t, skeptic.Diffs, 2)
-	assert.Equal(t, []string{"src/a_test.go", "src/b_test.go"}, skeptic.Diffs[0].Files)
-	assert.Equal(t, []string{"src/a.go"}, skeptic.Diffs[1].Files)
-	require.Len(t, skeptic.Findings, 1)
-	assert.Equal(t, 2, skeptic.Findings[0].ID)
+	require.Equal(t, []workflow.Task{
+		{Name: "logic", Launch: workflow.Launch{
+			Stage: logic, Level: 3, Diffs: []*materials.Diff{m.Diff}, Threads: m.Threads, Data: issue,
+			Instructions: []string{"Общее.", "Своё."},
+		}},
+		{Name: "tests", Launch: workflow.Launch{
+			Stage: tests, Level: 1, Diffs: []*materials.Diff{m.Diff}, Data: issue, Instructions: []string{"Общее."},
+		}},
+		{Name: "skeptic", Launch: workflow.Launch{Stage: skeptic, Level: 1, Findings: state.Findings[1:]},
+			Visible: []string{"logic", "tests"}},
+	}, got)
+	assert.Same(t, m.Diff, got[0].Diffs[0])
 
-	require.Len(t, out.Comments, 2)
-	assert.JSONEq(t, readFile(t, "review", "comment.json"), out.Comments[0].Text)
-	assert.Equal(t, workflow.Comment{Text: "после", AfterFindings: true}, out.Comments[1])
-	require.Len(t, out.Findings, 1)
-	assert.Equal(t, 1, out.Findings[0].ID)
-	require.Len(t, out.Resolved, 1)
-	assert.Equal(t, "t1", out.Resolved[0].ID)
-	assert.Contains(t, out.Gaps, "миграции")
+	outcome, err := review.Outcome()
+	require.NoError(t, err)
+	assert.Equal(t, &workflow.Outcome{
+		Findings: state.Findings[:1],
+		Comments: []workflow.Comment{{Text: "до"}, {Text: "после", AfterFindings: true}},
+		Resolved: state.Resolved,
+		Gaps:     []string{"миграции"},
+	}, outcome)
 }
 
-func TestRefusals(t *testing.T) {
+func TestScriptReadsReview(t *testing.T) {
 	t.Parallel()
-	t.Run("declaration", func(t *testing.T) {
-		t.Parallel()
-		stage, err := workflow.New().AddStage("logic")
-		require.NoError(t, err)
-		refusal := stage.SetLevel(0)
-		require.Error(t, refusal)
-
-		_, err = script.Load(t.Context(), scriptDir(t, "refusals/declaration"))
-		require.ErrorContains(t, err, "review.js:3")
-		assert.ErrorContains(t, err, refusal.Error())
+	dir := t.TempDir()
+	executor := executorFunc(func(_ context.Context, task workflow.Task, _ func()) (workflow.Execution, error) {
+		journal, meta := domain.OpenJournal(dir, task.Name), domain.Meta{Stage: task.Name}
+		if task.Name == "skeptic" {
+			return workflow.Execution{}, errors.Join(
+				journal.Append(&domain.Verdict{Meta: meta, ID: 1, Refuted: true}),
+				journal.Append(&domain.Dupe{Meta: meta, ID: 2, Of: 1}),
+			)
+		}
+		return workflow.Execution{}, errors.Join(
+			journal.Append(&domain.FindingEvent{Meta: meta, Severity: "major", Text: "первая"}),
+			journal.Append(&domain.FindingEvent{Meta: meta, Severity: "minor", Text: "вторая"}),
+			journal.Append(&domain.Command{Meta: meta, Command: "assess", Values: map[string]any{"reason": "первый"}}),
+			journal.Append(&domain.Command{Meta: meta, Command: "assess", Values: map[string]any{"reason": "второй"}}),
+			journal.Append(&domain.Resolve{Meta: meta, ID: "t1"}),
+		)
 	})
+	text, err := os.ReadFile("testdata/reads/change.diff")
+	require.NoError(t, err)
+	diff, err := materials.FromText(string(text), "", nil)
+	require.NoError(t, err)
+	loaded := load(t, "testdata/reads")
+	require.NoError(t, loaded.Workflow.SetData("issue", "Сделать A."))
+	review := workflow.NewReview(loaded.Workflow, executor, dir)
 
-	run := func(t *testing.T, name string) error {
-		t.Parallel()
-		s := load(t, name)
-		review, _, _ := start(t, s.Workflow)
-		return s.Run(review)
+	require.NoError(t, loaded.Run(review, &materials.Materials{Diff: diff, Threads: []materials.Thread{{ID: "t1", Ours: true}}}))
+	outcome, err := review.Outcome()
+	require.NoError(t, err)
+	require.Len(t, outcome.Comments, 1)
+	want, err := os.ReadFile("testdata/reads/comment.json")
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), outcome.Comments[0].Text)
+}
+
+func TestScriptErrorHasLine(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		line int
+		err  error
+	}{
+		"late": {line: 4, err: script.ErrStarted},
+		"copy": {line: 8, err: script.ErrForeign},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			executor := executorFunc(func(context.Context, workflow.Task, func()) (workflow.Execution, error) {
+				return workflow.Execution{}, domain.OpenJournal(dir, "logic").Append(
+					&domain.FindingEvent{Meta: domain.Meta{Stage: "logic"}, Text: "находка"})
+			})
+			loaded := load(t, filepath.Join("testdata/errors", name))
+
+			err := loaded.Run(workflow.NewReview(loaded.Workflow, executor, dir), &materials.Materials{})
+			var scriptErr *script.Error
+			require.ErrorAs(t, err, &scriptErr)
+			assert.Equal(t, tc.line, scriptErr.Line)
+			assert.ErrorIs(t, err, tc.err)
+		})
 	}
-	t.Run("copy", func(t *testing.T) {
-		assert.ErrorContains(t, run(t, "refusals/copy"), "review.js:8")
+}
+
+func TestRunWithoutAwait(t *testing.T) {
+	t.Parallel()
+	executor := executorFunc(func(ctx context.Context, _ workflow.Task, _ func()) (workflow.Execution, error) {
+		<-ctx.Done()
+		return workflow.Execution{}, ctx.Err()
 	})
-	t.Run("failed", func(t *testing.T) {
-		err := run(t, "refusals/failed")
-		require.ErrorContains(t, err, "review.js:7")
-		var failed *workflow.StageFailedError
-		require.ErrorAs(t, err, &failed)
-		assert.Equal(t, "tests", failed.Stage)
-		assert.Equal(t, "timeout", failed.Reason)
+	loaded := load(t, "testdata/errors/not-awaited")
+
+	err := loaded.Run(workflow.NewReview(loaded.Workflow, executor, t.TempDir()), &materials.Materials{})
+	var scriptErr *script.Error
+	require.ErrorAs(t, err, &scriptErr)
+	assert.Equal(t, 6, scriptErr.Line)
+	assert.ErrorIs(t, err, script.ErrNotAwaited)
+}
+
+func TestReadingFailedStage(t *testing.T) {
+	t.Parallel()
+	failure := &workflow.StageError{Stage: "logic", Reason: "timeout"}
+	executor := executorFunc(func(context.Context, workflow.Task, func()) (workflow.Execution, error) {
+		return workflow.Execution{Failure: failure}, nil
 	})
+	loaded := load(t, "testdata/errors/failed-stage")
+
+	err := loaded.Run(workflow.NewReview(loaded.Workflow, executor, t.TempDir()), &materials.Materials{})
+	var scriptErr *script.Error
+	require.ErrorAs(t, err, &scriptErr)
+	assert.Equal(t, 7, scriptErr.Line)
+	assert.ErrorIs(t, err, failure)
+}
+
+func TestSetupErrorStartsNoStage(t *testing.T) {
+	t.Parallel()
+	started := make(chan string, 2)
+	executor := executorFunc(func(_ context.Context, task workflow.Task, _ func()) (workflow.Execution, error) {
+		started <- task.Name
+		return workflow.Execution{}, nil
+	})
+	loaded := load(t, "testdata/errors/setup")
+
+	err := loaded.Run(workflow.NewReview(loaded.Workflow, executor, t.TempDir()), &materials.Materials{})
+	var scriptErr *script.Error
+	require.ErrorAs(t, err, &scriptErr)
+	assert.Equal(t, 8, scriptErr.Line)
+	assert.Empty(t, started)
+}
+
+func TestCaughtExecutorErrorEndsRun(t *testing.T) {
+	t.Parallel()
+	broken := errors.New("диск заполнен")
+	executor := executorFunc(func(context.Context, workflow.Task, func()) (workflow.Execution, error) {
+		return workflow.Execution{}, broken
+	})
+	loaded := load(t, "testdata/errors/caught")
+
+	err := loaded.Run(workflow.NewReview(loaded.Workflow, executor, t.TempDir()), &materials.Materials{})
+	require.ErrorIs(t, err, broken)
+	var scriptErr *script.Error
+	assert.NotErrorAs(t, err, &scriptErr)
 }

@@ -1,5 +1,5 @@
 {
-  "has": true,
+  "has": [true, false],
   "files": [
     {
       "path": "src/a.go", "oldPath": "src/a.go", "status": "modified",
@@ -18,7 +18,9 @@
   "changedLines": 4,
   "repeatedShare": 0.6666666666666666,
   "touches": [true, false],
-  "failed": [false, true],
+  "only": ["src/a_test.go", "src/b_test.go"],
+  "comments": ["src/a.go"],
+  "failed": false,
   "last": { "reason": "второй" },
   "all": [{ "reason": "первый" }, { "reason": "второй" }],
   "first": { "id": 1, "severity": "major", "refuted": true, "verdicted": true },
