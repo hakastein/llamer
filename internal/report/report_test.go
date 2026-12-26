@@ -103,7 +103,8 @@ func TestReportDeliveryDeliver(t *testing.T) {
 				Limits: &agent.Limits{Status: ptr("rejected")},
 			}},
 			{Name: "logic_attempt2", Driver: "codex-1", OK: true, Outcome: &agent.Outcome{
-				Model: "gpt-6.2-sol", Effort: "high", Limits: &agent.Limits{Status: ptr("allowed")},
+				Model: "gpt-6.2-sol", Effort: "high",
+				Limits: &agent.Limits{Status: ptr("allowed"), Windows: map[string]agent.Window{"five_hour": {UsedPercent: 20}}},
 			}},
 		},
 		Outcome: &workflow.Outcome{

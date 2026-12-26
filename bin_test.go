@@ -223,7 +223,6 @@ func TestSigtermDuringExternalCommand(t *testing.T) {
 			require.NoError(t, os.Chmod(filepath.Join(tmp, "claude"), 0o755))
 
 			root := makeRepo(t)
-			writeFile(t, root, ".llamer.local.json", fmt.Sprintf(`{"drivers": {"claude": {"bin": %q}}}`, filepath.Join(tmp, "claude")))
 			args := append(slices.Clone(worktreeArgs), "--preflight")
 			if name == "git" {
 				writeFile(t, root, ".gitattributes", "src/Order.php filter=hang\n")
@@ -235,6 +234,7 @@ func TestSigtermDuringExternalCommand(t *testing.T) {
 				require.NoError(t, os.Chmod(filepath.Join(tmp, "filter"), 0o755))
 				runGit(t, root, "config", "filter.hang.smudge", filepath.Join(tmp, "filter"))
 			}
+			writeFile(t, root, ".llamer.local.json", fmt.Sprintf(`{"drivers": {"claude": {"bin": %q}}}`, filepath.Join(tmp, "claude")))
 
 			done := make(chan *runResult)
 			go func() { done <- runLlamer(t, root, args, nil) }()
