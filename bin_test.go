@@ -16,7 +16,7 @@ import (
 
 func TestArgumentErrors(t *testing.T) {
 	t.Parallel()
-	root := makeRepo(t, baseConfig())
+	root := makeRepo(t)
 	cases := [][]string{
 		{"--base", "main", "--exclude", "main", "--head", "HEAD"},
 		append(slices.Clone(worktreeArgs), "--since-last"),
@@ -48,22 +48,14 @@ func TestVersion(t *testing.T) {
 
 func TestDataArguments(t *testing.T) {
 	t.Parallel()
-	root := makeRepo(t, baseConfig())
+	root := makeRepo(t)
 	writeFile(t, root, "task.md", "Текст задачи.")
-	for name, c := range map[string]struct {
-		data   []string
-		stderr string
-	}{
-		"undeclared name": {data: []string{"isue=task.md"}, stderr: "issue"},
-		"repeated name":   {data: []string{"issue=task.md", "issue=task.md"}, stderr: "issue"},
-		"missing file":    {data: []string{"issue=нет.md"}, stderr: "нет.md"},
-		"no file":         {data: []string{"issue"}, stderr: "issue"},
+	for name, c := range map[string]struct{ data, stderr string }{
+		"undeclared name": {data: "isue=task.md", stderr: "issue"},
+		"missing file":    {data: "issue=нет.md", stderr: "нет.md"},
+		"no file":         {data: "issue", stderr: "issue"},
 	} {
-		args := []string{"--base", "HEAD", "--head", "index"}
-		for _, value := range c.data {
-			args = append(args, "--data", value)
-		}
-		r := runLlamer(t, root, args, nil)
+		r := runLlamer(t, root, []string{"--base", "HEAD", "--head", "index", "--data", c.data}, nil)
 		assert.Equal(t, 1, r.status, name)
 		assert.Empty(t, r.stdout, name)
 		assert.Contains(t, r.stderr, c.stderr, name)
@@ -77,7 +69,7 @@ func TestDataArguments(t *testing.T) {
 
 func TestMissingScript(t *testing.T) {
 	t.Parallel()
-	root := makeRepo(t, baseConfig())
+	root := makeRepo(t)
 	require.NoError(t, os.RemoveAll(filepath.Join(root, ".llamer")))
 
 	r := runLlamer(t, root, worktreeArgs, nil)
@@ -90,14 +82,22 @@ func TestMissingScript(t *testing.T) {
 
 func TestPreflightOutput(t *testing.T) {
 	t.Parallel()
-	preflight := runLlamer(t, makeRepo(t, baseConfig()), append(slices.Clone(worktreeArgs), "--preflight"), nil)
-	assert.Equal(t, 0, preflight.status, preflight.stderr)
-	assert.Equal(t, "version: 4\nok: true\ngaps: []\nnotices: []\n", preflight.stdout)
+	root := makeRepo(t)
+	args := append(slices.Clone(worktreeArgs), "--preflight")
+	ready := runLlamer(t, root, args, nil)
+	assert.Equal(t, 0, ready.status, ready.stderr)
+	assert.Equal(t, "version: 4\nok: true\ngaps: []\nnotices: []\n", ready.stdout)
+
+	writeFile(t, root, ".llamer.local.json", readFile(t, "testdata/not-ready.local.json"))
+	notReady := runLlamer(t, root, args, nil)
+	assert.Equal(t, 1, notReady.status)
+	assert.Equal(t, false, notReady.answer["ok"])
+	assert.Equal(t, []string{"config-env"}, gapIDs(notReady))
 }
 
 func TestEmptyIndexNothingToReview(t *testing.T) {
 	t.Parallel()
-	root := makeRepo(t, baseConfig())
+	root := makeRepo(t)
 
 	r := runLlamer(t, root, []string{"--base", "HEAD", "--head", "index"}, nil)
 	assert.Equal(t, 0, r.status, r.stderr)
@@ -108,7 +108,7 @@ func TestEmptyIndexNothingToReview(t *testing.T) {
 
 func TestNothingToReviewAndScopeFailure(t *testing.T) {
 	t.Parallel()
-	empty := makeRepo(t, baseConfig())
+	empty := makeRepo(t)
 	runGit(t, empty, "checkout", "-q", "-f", "main")
 	runGit(t, empty, "clean", "-qfd", "--", "src")
 	runGit(t, empty, "checkout", "-q", "-b", "feature/empty")
@@ -121,7 +121,7 @@ func TestNothingToReviewAndScopeFailure(t *testing.T) {
 	assert.Empty(t, nothing.answer["limits"])
 	assert.Equal(t, 0, nothing.answer["cost"].(obj)["usd"])
 
-	lonely := makeRepo(t, baseConfig())
+	lonely := makeRepo(t)
 	runGit(t, lonely, "checkout", "-q", "--orphan", "lonely")
 	runGit(t, lonely, "commit", "-q", "--allow-empty", "-m", "сирота")
 	runGit(t, lonely, "checkout", "-q", "feature/dev-7-orders")
@@ -133,7 +133,7 @@ func TestNothingToReviewAndScopeFailure(t *testing.T) {
 
 func TestMergeRequestPreflightGaps(t *testing.T) {
 	t.Parallel()
-	root := makeRepo(t, baseConfig())
+	root := makeRepo(t)
 	srv := startGitlab(t, "group/demo", "7", obj{}, nil, nil, nil)
 	mr := srv.URL + "/group/demo/-/merge_requests/7"
 
@@ -153,7 +153,7 @@ func TestMergeRequestPreflightGaps(t *testing.T) {
 
 func TestDryRunNothingOwn(t *testing.T) {
 	t.Parallel()
-	root := makeRepo(t, baseConfig())
+	root := makeRepo(t)
 	runGit(t, root, "add", "-A")
 	runGit(t, root, "commit", "-q", "-m", "finish")
 	base := runGit(t, root, "merge-base", "main", "HEAD")
@@ -195,7 +195,8 @@ func TestSigtermDuringExternalCommand(t *testing.T) {
 			writeFile(t, tmp, "claude", driver)
 			require.NoError(t, os.Chmod(filepath.Join(tmp, "claude"), 0o755))
 
-			root := makeRepo(t, withKeys(baseConfig(), "drivers", obj{"claude": obj{"type": "claude", "bin": filepath.Join(tmp, "claude")}}))
+			root := makeRepo(t)
+			writeFile(t, root, ".llamer.local.json", fmt.Sprintf(`{"drivers": {"claude": {"bin": %q}}}`, filepath.Join(tmp, "claude")))
 			args := append(slices.Clone(worktreeArgs), "--preflight")
 			if name == "git" {
 				writeFile(t, root, ".gitattributes", "src/Order.php filter=hang\n")

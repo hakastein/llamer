@@ -92,37 +92,12 @@ var resultKeys = []string{
 	"resolvedThreads", "gaps", "notices", "cost", "limits", "stages", "report", "result", "artifacts",
 }
 
-func baseConfig() obj {
-	return obj{"version": 4, "level": 3, "driver": "claude", "drivers": obj{"claude": obj{"type": "claude"}}}
-}
-
-func withKeys(c obj, kv ...any) obj {
-	out := maps.Clone(c)
-	for i := 0; i < len(kv); i += 2 {
-		out[kv[i].(string)] = kv[i+1]
-	}
-	return out
-}
-
-func makeRepo(t *testing.T, cfg obj) string {
+func makeRepo(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	runGit(t, root, "init", "-q", "-b", "main")
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	require.NoError(t, err)
-	writeFile(t, root, ".llamer.json", string(data))
-	writeFile(t, root, ".llamer/workflows/review.js", `const { Stage, Data } = require("llamer");
-const issue = new Data("issue", "The task the code was written for");
-const logic = new Stage("logic").addInstruction("Review the change.");
-exports.review = async (review) => {
-  await review.run(logic, (launch) => {
-    launch.addDiff(review.diff);
-    if (review.has(issue)) launch.addData(issue);
-  });
-  review.publish(review.findings());
-};
-`)
+	require.NoError(t, os.CopyFS(root, os.DirFS("testdata/project")))
 	writeFile(t, root, "src/Order.php", "<?php\n\nfunction total() {\n    return 1;\n}\n")
 	runGit(t, root, "add", "-A")
 	runGit(t, root, "commit", "-q", "-m", "init")

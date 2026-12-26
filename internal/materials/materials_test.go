@@ -487,14 +487,14 @@ func TestHunkEndingWithBlankContext(t *testing.T) {
 	assert.True(t, parsed.HasLine("zz.txt", 1, false))
 }
 
-func TestDiffStatusAndOnly(t *testing.T) {
+func TestDiffParts(t *testing.T) {
 	isolateGit(t)
 	dir := t.TempDir()
 	runGit(t, dir, "init", "-q", "-b", "main")
-	base := commit(t, dir, map[string]string{"src/kept.go": "a\n", "src/gone.go": "b\n", "src/old_test.go": "line1\nline2\nline3\n"}, "base")
+	base := commit(t, dir, map[string]string{"src/kept.go": "package a\n", "src/gone.go": "b\n", "src/old_test.go": "line1\nline2\nline3\n"}, "base")
 	runGit(t, dir, "rm", "-q", "src/gone.go")
 	runGit(t, dir, "mv", "src/old_test.go", "src/new_test.go")
-	head := commit(t, dir, map[string]string{"src/kept.go": "aa\n", "src/fresh.go": "f\n", "src/new_test.go": "line1\nline2\nline3\nx\n"}, "head")
+	head := commit(t, dir, map[string]string{"src/kept.go": "package b\n", "src/fresh.go": "// заметка\nvar A = 1\n", "src/new_test.go": "line1\nline2\nline3\nline4\n"}, "head")
 	diff, err := materials.OverRange(t.Context(), base, []string{base, head}, dir)
 	require.NoError(t, err)
 
@@ -504,7 +504,8 @@ func TestDiffStatusAndOnly(t *testing.T) {
 		assert.Equal(t, want, diff.Status(file), file)
 	}
 
-	only := diff.Only("**/*_test.go")
+	only, err := diff.Only("**/*_test.go")
+	require.NoError(t, err)
 	assert.Equal(t, []string{"src/new_test.go"}, only.Files)
 	assert.Equal(t, 1, only.ChangedLineCount())
 	assert.Equal(t, "src/old_test.go", only.OldPathOf("src/new_test.go"))
@@ -512,6 +513,31 @@ func TestDiffStatusAndOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, text, "rename from src/old_test.go")
 	assert.NotContains(t, text, "kept.go")
+	all, err := diff.Only("**")
+	require.NoError(t, err)
+	assert.Equal(t, diff.Files, all.Files)
+	assert.NotSame(t, diff, all)
+
+	for mask, want := range map[string]bool{"**/*_test.go": true, "docs/**": false} {
+		matches, err := diff.MatchesAny(mask)
+		require.NoError(t, err)
+		assert.Equal(t, want, matches, mask)
+	}
+	_, err = diff.Only("src/[")
+	assert.Error(t, err)
+	_, err = diff.MatchesAny("src/[")
+	assert.Error(t, err)
+
+	assert.Equal(t, []string{"src/fresh.go"}, diff.Comments().Files)
+}
+
+func TestRepeatedShare(t *testing.T) {
+	t.Parallel()
+	diff, err := materials.FromText("diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,1 @@\n-one(1)\n+two(1)\n@@ -5,1 +5,1 @@\n-one(2)\n+two(2)\n@@ -9,0 +10,2 @@\n+x\n+y\n@@ -20,0 +23,2 @@\n+z\n+w\n", "", nil)
+	require.NoError(t, err)
+	share, err := diff.RepeatedShare(t.Context())
+	require.NoError(t, err)
+	assert.InDelta(t, 0.5, share, 0)
 }
 
 func TestMatchesAnyMask(t *testing.T) {

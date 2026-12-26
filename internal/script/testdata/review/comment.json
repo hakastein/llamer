@@ -1,0 +1,27 @@
+{
+  "has": true,
+  "files": [
+    {
+      "path": "src/a.go", "oldPath": "src/a.go", "status": "modified",
+      "addedLines": [{ "number": 2, "text": "// заметка" }, { "number": 3, "text": "new" }],
+      "removedLines": [{ "number": 2, "text": "old" }]
+    },
+    {
+      "path": "src/a_test.go", "oldPath": "src/a_test.go", "status": "added",
+      "addedLines": [{ "number": 1, "text": "package a" }], "removedLines": []
+    },
+    {
+      "path": "src/b_test.go", "oldPath": "src/b_test.go", "status": "added",
+      "addedLines": [{ "number": 1, "text": "package b" }], "removedLines": []
+    }
+  ],
+  "changedLines": 4,
+  "repeatedShare": 0.6666666666666666,
+  "touches": [true, false],
+  "failed": [false, true],
+  "last": { "reason": "второй" },
+  "all": [{ "reason": "первый" }, { "reason": "второй" }],
+  "first": { "id": 1, "severity": "major", "refuted": true, "verdicted": true },
+  "second": { "id": 2, "duplicateOf": 1 },
+  "thread": { "id": "t1", "ours": true, "resolved": false, "settled": true }
+}

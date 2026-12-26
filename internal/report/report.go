@@ -56,6 +56,9 @@ func riskNote(assessment *domain.Assessment, scale int, signals materials.Signal
 	return strings.Join(parts, "\n")
 }
 
+// FailureFor переводит ошибку Finish в срыв запуска.
+func FailureFor(err error) Failure { return Failure{} }
+
 func files(n int) string {
 	return fmt.Sprintf("%d %s", n, PluralRu(n, "файл", "файла", "файлов"))
 }

@@ -29,8 +29,8 @@ type Brief struct {
 	Scale           int                `json:"scale"`
 	Threads         []materials.Thread `json:"threads,omitempty"`
 	// Visible — запуски, чьи находки видит этап; свои он видит всегда.
-	Visible  []string          `json:"visible"`
-	Declared []DeclaredCommand `json:"declared,omitempty"`
+	Visible  []string           `json:"visible"`
+	Declared []*DeclaredCommand `json:"declared,omitempty"`
 }
 
 // DeclaredCommand — команда, которую объявил скрипт процесса. Все её поля обязательны.

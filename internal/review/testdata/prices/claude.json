@@ -1,0 +1,11 @@
+{
+  "version": 4,
+  "level": 1,
+  "driver": "pool",
+  "drivers": {
+    "claude-1": { "type": "claude" },
+    "claude-2": { "type": "claude" },
+    "pool": { "type": "fallback", "candidates": ["claude-1", "claude-2"] }
+  },
+  "prices": "litellm.json"
+}

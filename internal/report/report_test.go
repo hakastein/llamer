@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -221,6 +222,19 @@ func TestReportDeliveryFailureAndNothingOwn(t *testing.T) {
 	m := sampleMaterials(t, "")
 	d.DeliverNothingOwn(m.Task, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	assert.Equal(t, resultKeys, yamlTopKeys(t, stdout.String()))
+}
+
+func TestFailureFor(t *testing.T) {
+	t.Parallel()
+	resets := int64(1700000000)
+	stage := report.FailureFor(fmt.Errorf("review.js:3: %w", &workflow.StageFailedError{Stage: "logic", Failure: workflow.Failure{Reason: "rate_limit", ResetsAt: &resets}}))
+	assert.Equal(t, "rate_limit", stage.Reason)
+	assert.Equal(t, &resets, stage.ResetsAt)
+	assert.Contains(t, stage.Detail, "review.js:3")
+
+	script := report.FailureFor(errors.New("review.js:3: boom"))
+	assert.Equal(t, "script", script.Reason)
+	assert.Contains(t, script.Detail, "review.js:3")
 }
 
 func TestLogCost(t *testing.T) {

@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -43,6 +45,7 @@ type agentRun struct {
 // fakeAgent — профиль маршрута с подставным драйвером; act nil — успешный запуск без записей.
 type fakeAgent struct {
 	act          func(agentRun) *agent.Outcome
+	silent       bool
 	levels       int // 0 — две ступени
 	usedPercent  float64
 	minRemaining float64
@@ -67,7 +70,9 @@ func (a *fakeAgent) Run(_ context.Context, args drivers.Args, tel *agent.Telemet
 	}
 	run.journal = domain.OpenJournal(run.brief.JournalDir, run.brief.Stage)
 	a.runs = append(a.runs, run)
-	tel.Accept(&agent.Event{Start: true})
+	if !a.silent {
+		tel.Accept(&agent.Event{Start: true})
+	}
 	if a.act == nil {
 		return &agent.Outcome{OK: true}, nil
 	}
@@ -97,6 +102,13 @@ func writeFile(t *testing.T, root, rel, content string) {
 	require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
 }
 
+func library(t *testing.T) *skills.Library {
+	t.Helper()
+	lib, err := skills.LoadLibrary(fstest.MapFS{}, []string{"testdata/skills"})
+	require.NoError(t, err)
+	return lib
+}
+
 // newRunner — исполнитель на маршруте pool из профилей a и b; тип маршрута — routeType.
 func newRunner(t *testing.T, routeType string, a, b *fakeAgent) *stages.Runner {
 	t.Helper()
@@ -106,6 +118,7 @@ func newRunner(t *testing.T, routeType string, a, b *fakeAgent) *stages.Runner {
 	runGit(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
 	base := runGit(t, repo, "rev-parse", "HEAD")
 	writeFile(t, repo, "src/Fresh.php", "<?php\nreturn DIFF_LINE;\n")
+	writeFile(t, repo, "src/Noted.php", "<?php\n// COMMENT_LINE\nreturn 1;\n")
 	runGit(t, repo, "add", "-A")
 	runGit(t, repo, "commit", "-q", "-m", "head")
 
@@ -146,13 +159,7 @@ func newRunner(t *testing.T, routeType string, a, b *fakeAgent) *stages.Runner {
 	rt, err := router.New(cfg.Graph, ready, drivers.Setup{}, time.Now)
 	require.NoError(t, err)
 
-	skillsDir := t.TempDir()
-	writeFile(t, skillsDir, "method/SKILL.md", "---\nname: method\ndescription: SKILL_HEADER\n---\nSKILL_BODY\n")
-	writeFile(t, skillsDir, "backend/SKILL.md", "---\nname: backend\ndescription: Backend rules\n---\nBody.\n")
-	lib, err := skills.LoadLibrary(fstest.MapFS{}, []string{skillsDir})
-	require.NoError(t, err)
-
-	return &stages.Runner{Artifacts: art, Router: rt, Readiness: ready, Materials: m, Library: lib, Config: cfg, SharedDir: t.TempDir()}
+	return &stages.Runner{Artifacts: art, Router: rt, Readiness: ready, Materials: m, Library: library(t), Config: cfg, SharedDir: t.TempDir()}
 }
 
 func execute(t *testing.T, r *stages.Runner, l workflow.Launch) workflow.Execution {
@@ -258,7 +265,7 @@ func TestDriverArgsAndBrief(t *testing.T) {
 	t.Parallel()
 	a := &fakeAgent{}
 	r := newRunner(t, router.Fallback, a, &fakeAgent{})
-	assess := harness.DeclaredCommand{Name: "assess", Options: []harness.DeclaredOption{{Name: "level", Type: "integer", Min: 1, Max: 5}}}
+	assess := &harness.DeclaredCommand{Name: "assess", Options: []harness.DeclaredOption{{Name: "level", Type: "integer", Min: 1, Max: 5}}}
 	finding := &domain.Finding{ID: 7, FindingEvent: domain.FindingEvent{Meta: domain.Meta{Stage: "quality"},
 		File: "src/Fresh.php", Line: 2, LineEnd: 2, Severity: "major", Text: "FINDING_TEXT"}}
 
@@ -267,11 +274,11 @@ func TestDriverArgsAndBrief(t *testing.T) {
 			Name: "logic", Timeout: 40 * time.Minute, ProjectInstructions: true,
 			Instructions: []workflow.Instruction{{Text: "STAGE_TEXT"}, {Skill: "method"}},
 			Skills:       []string{"backend"}, Allow: []string{"rg", "git log"},
-			Commands: []string{"finding", "assess"}, Declared: []harness.DeclaredCommand{assess},
+			Commands: []string{"finding", "assess"}, Declared: []*harness.DeclaredCommand{assess},
 		},
 		Level: 2, Visible: []string{"quality"}, Instructions: []string{"LAUNCH_TEXT"}, Findings: []*domain.Finding{finding},
-		Data:    []workflow.Datum{{Name: "issue", Description: "DATA_DESCRIPTION", Text: "DATA_TEXT"}},
-		Threads: workflow.ThreadPart{List: r.Materials.OpenThreads()},
+		Data:    []*workflow.Datum{{Name: "issue", Description: "DATA_DESCRIPTION", Text: "DATA_TEXT"}},
+		Threads: r.Materials.Threads[:1],
 	})
 
 	require.Len(t, a.runs, 1)
@@ -288,11 +295,14 @@ func TestDriverArgsAndBrief(t *testing.T) {
 		assert.Contains(t, args.Prompt, part)
 	}
 	assert.NotContains(t, args.Prompt, "SKILL_HEADER")
+	skillDir := regexp.MustCompile(`SKILL_BODY\s+[^\n/]*(/[^\s` + "`" + `"»]+)`).FindStringSubmatch(args.Prompt)
+	require.NotNil(t, skillDir, "за текстом скилла нет пути к его каталогу")
+	assert.FileExists(t, filepath.Join(strings.TrimRight(skillDir[1], "/."), "reference.md"))
 
 	assert.Equal(t, "logic", brief.Stage)
 	assert.Equal(t, "a", brief.Driver)
 	assert.Equal(t, []string{"quality"}, brief.Visible)
-	assert.Equal(t, []harness.DeclaredCommand{assess}, brief.Declared)
+	assert.Equal(t, []*harness.DeclaredCommand{assess}, brief.Declared)
 	assert.Subset(t, brief.Commands, []string{"finding", "assess"})
 	require.Len(t, brief.Threads, 1)
 	assert.Equal(t, "open-thread", brief.Threads[0].ID)
@@ -302,12 +312,12 @@ func TestSharedSystemPrompt(t *testing.T) {
 	t.Parallel()
 	a := &fakeAgent{}
 	r := newRunner(t, router.Fallback, a, &fakeAgent{})
-	whole := []workflow.DiffPart{{Whole: true}}
+	whole := []*materials.Diff{r.Materials.Diff}
 	for _, l := range []workflow.Launch{
 		{Stage: &workflow.Stage{Name: "logic"}, Diffs: whole},
 		{Stage: &workflow.Stage{Name: "quality"}, Diffs: whole},
-		{Stage: &workflow.Stage{Name: "skeptic"}, Diffs: whole, Threads: workflow.ThreadPart{Whole: true}},
-		{Stage: &workflow.Stage{Name: "comments"}, Diffs: []workflow.DiffPart{{Text: "PART_OF_DIFF"}}},
+		{Stage: &workflow.Stage{Name: "skeptic"}, Diffs: whole, Threads: r.Materials.Threads},
+		{Stage: &workflow.Stage{Name: "comments"}, Diffs: []*materials.Diff{r.Materials.Diff.Comments()}},
 		{Stage: &workflow.Stage{Name: "dedupe"}},
 	} {
 		execute(t, r, l)
@@ -328,7 +338,7 @@ func TestSharedSystemPrompt(t *testing.T) {
 	}
 
 	assert.Empty(t, comments.SystemPromptFile)
-	assert.Contains(t, comments.Prompt, "PART_OF_DIFF")
+	assert.Contains(t, comments.Prompt, "COMMENT_LINE")
 	assert.Empty(t, dedupe.SystemPromptFile)
 	for _, args := range []drivers.Args{logic, comments, dedupe} {
 		assert.NotContains(t, args.Prompt, "DIFF_LINE")
@@ -375,7 +385,7 @@ func TestStageLosingWork(t *testing.T) {
 			t.Parallel()
 			ex := execute(t, newRunner(t, router.Fallback, &fakeAgent{act: c.act}, &fakeAgent{}), workflow.Launch{Stage: &workflow.Stage{
 				Name: "logic", Commands: []string{"finding", "batch", "summary", "assess"}, Required: c.required,
-				Declared: []harness.DeclaredCommand{{Name: "assess"}},
+				Declared: []*harness.DeclaredCommand{{Name: "assess"}},
 			}})
 			require.Len(t, ex.Attempts, 1)
 			assert.Equal(t, !c.lost, ex.Attempts[0].OK)
@@ -386,20 +396,32 @@ func TestStageLosingWork(t *testing.T) {
 
 func TestRespondingReportedWhileAgentWorks(t *testing.T) {
 	t.Parallel()
-	responded := make(chan struct{})
-	a := &fakeAgent{act: func(agentRun) *agent.Outcome {
-		select {
-		case <-responded:
-			return &agent.Outcome{OK: true}
-		case <-time.After(5 * time.Second):
-			return &agent.Outcome{Reason: "responding not reported"}
-		}
-	}}
-	ex, err := newRunner(t, router.Fallback, a, &fakeAgent{}).Execute(t.Context(),
-		workflow.Launch{Stage: &workflow.Stage{Name: "logic"}, Name: "logic", Level: 1}, func() { close(responded) })
-	require.NoError(t, err)
-	require.Len(t, ex.Attempts, 1)
-	assert.True(t, ex.Attempts[0].OK, ex.Attempts[0].Reason)
+	for name, limited := range map[string]bool{"model responds": false, "first attempt ends without response": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			responded := make(chan struct{})
+			var once sync.Once
+			a := &fakeAgent{act: finish(false, "rate_limit"), silent: true}
+			waiting := &fakeAgent{silent: limited, act: func(agentRun) *agent.Outcome {
+				select {
+				case <-responded:
+					return &agent.Outcome{OK: true}
+				case <-time.After(5 * time.Second):
+					return &agent.Outcome{Reason: "responding not reported"}
+				}
+			}}
+			b := waiting
+			if !limited {
+				a, b = waiting, &fakeAgent{}
+			}
+			ex, err := newRunner(t, router.Fallback, a, b).Execute(t.Context(),
+				workflow.Launch{Stage: &workflow.Stage{Name: "logic"}, Name: "logic", Level: 1}, func() { once.Do(func() { close(responded) }) })
+			require.NoError(t, err)
+			require.NotEmpty(t, ex.Attempts)
+			last := ex.Attempts[len(ex.Attempts)-1]
+			assert.True(t, last.OK, last.Reason)
+		})
+	}
 }
 
 func TestUnreadablePathInStageCommand(t *testing.T) {

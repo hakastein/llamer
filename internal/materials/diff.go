@@ -227,8 +227,18 @@ func (d *Diff) OldPathOf(file string) string {
 // Status — что стало с файлом: added, modified, deleted или renamed.
 func (d *Diff) Status(file string) string { return "" }
 
-// Only — дифф файлов, подходящих под маски.
-func (d *Diff) Only(masks ...string) *Diff { return &Diff{Added: newSide(), Removed: newSide()} }
+// Only — дифф файлов, подходящих под маски; всегда новый *Diff: целый дифф отличают от части по указателю.
+func (d *Diff) Only(masks ...string) (*Diff, error) {
+	return &Diff{Added: newSide(), Removed: newSide()}, nil
+}
+
+func (d *Diff) MatchesAny(masks ...string) (bool, error) { return false, nil }
+
+// Comments — часть диффа: добавленные комментарии, при печати — с кодом под ними.
+func (d *Diff) Comments() *Diff { return &Diff{Added: newSide(), Removed: newSide()} }
+
+// RepeatedShare — доля однотипных однострочных ханков.
+func (d *Diff) RepeatedShare(ctx context.Context) (float64, error) { return 0, nil }
 
 func (d *Diff) IsEmpty() bool { return len(d.Files) == 0 }
 

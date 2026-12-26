@@ -1,0 +1,9 @@
+{
+  "version": 4,
+  "level": 1,
+  "driver": "codex-1",
+  "drivers": {
+    "codex-1": { "type": "codex" }
+  },
+  "prices": "litellm.json"
+}

@@ -1,7 +1,6 @@
 package config_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -140,27 +139,14 @@ func TestOverlay(t *testing.T) {
 	}`, string(merged))
 }
 
-func load(t *testing.T, project, local string) (*config.Config, string, error) {
-	t.Helper()
-	dir := t.TempDir()
-	file := filepath.Join(dir, config.File)
-	require.NoError(t, os.WriteFile(file, []byte(project), 0o600))
-	if local != "" {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, config.LocalFile), []byte(local), 0o600))
-	}
-	cfg, err := config.Load(file, factories, nil)
-	return cfg, dir, err
-}
-
 func TestLoad(t *testing.T) {
 	t.Parallel()
-	cfg, dir, err := load(t, `{
-		"version": 4, "driver": "pool", "level": 3, "skillPaths": ["skills"],
-		"drivers": {"a": {"type": "claude"}, "b": {"type": "codex"}, "pool": {"type": "fallback", "candidates": ["a", "b"]}}
-	}`, `{"level": 2}`)
+	dir, err := filepath.Abs("testdata/valid")
+	require.NoError(t, err)
+	cfg, err := config.Load(filepath.Join(dir, config.File), factories, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "pool", cfg.Driver)
-	assert.Equal(t, 2, cfg.Level)
+	assert.Equal(t, 1, cfg.Level)
 	assert.Equal(t, []string{filepath.Join(dir, "skills")}, cfg.SkillPaths)
 	assert.Equal(t, []string{"a", "b"}, cfg.Graph.Leaves("pool"))
 	assert.NotEmpty(t, cfg.Levels["a"])
@@ -168,33 +154,29 @@ func TestLoad(t *testing.T) {
 
 func TestLevelStartsAtOne(t *testing.T) {
 	t.Parallel()
-	const project = `{"version": 4, "driver": "main", "drivers": {"main": {"type": "claude"}}}`
-	_, _, err := load(t, project, `{"level": 1}`)
+	_, err := config.Load(filepath.Join("testdata", "valid", config.File), factories, nil)
 	require.NoError(t, err)
-	_, _, err = load(t, project, `{"level": 0}`)
+	_, err = config.Load(filepath.Join("testdata", "zero-level", config.File), factories, nil)
 	var invalid *config.Error
-	assert.ErrorAs(t, err, &invalid)
+	require.ErrorAs(t, err, &invalid)
+	assert.Contains(t, invalid.Message, "level")
 }
 
 func TestLoadErrors(t *testing.T) {
 	t.Parallel()
-	const valid = `{"version": 4, "driver": "main", "drivers": {"main": {"type": "claude"}}}`
-	for name, c := range map[string]struct {
-		project, local string
-		want           []string
-	}{
-		"version 3":       {`{"version": 3, "driver": "main", "stages": {}}`, "", []string{"docs/migration-v4.md"}},
-		"local version 3": {valid, `{"version": 3}`, []string{"docs/migration-v4.md", config.File, config.LocalFile}},
-		"removed key":     {`{"version": 4, "driver": "main", "drivers": {"main": {"type": "claude"}}, "stages": {}}`, "", []string{"stages"}},
-		"default driver":  {valid, `{"driver": "absent"}`, []string{"absent"}},
-		"route candidate": {valid, `{"drivers": {"pool": {"type": "fallback", "candidates": ["absent"]}}}`, []string{"absent"}},
+	for dir, wants := range map[string][]string{
+		"version-3":         {"docs/migration-v4.md"},
+		"local-version-3":   {"docs/migration-v4.md", config.File, config.LocalFile},
+		"removed-key":       {"stages"},
+		"unknown-driver":    {"absent"},
+		"unknown-candidate": {"absent"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
-			_, _, err := load(t, c.project, c.local)
+			_, err := config.Load(filepath.Join("testdata", dir, config.File), factories, nil)
 			var invalid *config.Error
 			require.ErrorAs(t, err, &invalid)
-			for _, want := range c.want {
+			for _, want := range wants {
 				assert.Contains(t, invalid.Message, want)
 			}
 		})

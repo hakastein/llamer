@@ -1,126 +1,78 @@
+// Package workflow — правила ревью: объявления этапов, запуск волнами, видимость находок, срывы и итог.
 package workflow
 
 import (
-	"context"
 	"time"
 
-	"github.com/hakastein/llamer/internal/domain"
 	"github.com/hakastein/llamer/internal/harness"
-	"github.com/hakastein/llamer/internal/materials"
-	"github.com/hakastein/smith/cost"
 )
 
-const File = "review.js"
-
-// Workflow — загруженный скрипт: объявления и снимок исходников, который исполняет Run.
+// Workflow — объявления процесса в порядке, в котором они сделаны.
 type Workflow struct {
 	Stages []*Stage
-	Data   []Datum // объявленные данные, Text пуст
+	Data   []*Datum
 }
 
-// Stage — объявленный этап.
+// Datum — именованные данные для промпта; Text пуст, пока их не передали.
+type Datum struct{ Name, Description, Text string }
+
+// Command — объявленная команда `review`.
+type Command struct{}
+
+// Stage — объявленный этап. Поля меняют только методы: они проверяют значения.
 type Stage struct {
-	Name                string
-	Driver              string // имя маршрута; пусто — маршрут по умолчанию
+	Name, Driver        string // пустой Driver — маршрут по умолчанию
 	Level               int    // 0 — не задан
 	Timeout             time.Duration
 	Optional            bool
 	ProjectInstructions bool
 	Instructions        []Instruction
-	Skills              []string
-	Allow               []string // команды проекта, доступные агенту
-	Commands            []string // команды `review`, доступные агенту, вместе с объявленными
-	Required            []string // команды `review`, без вызова которых этап сорван
-	Declared            []harness.DeclaredCommand
+	Skills, Allow       []string // Allow — команды оболочки
+	Commands, Required  []string // команды `review`
+	Declared            []*harness.DeclaredCommand
 }
 
-// Instruction — часть задания этапа: текст или имя скилла, чей текст встаёт на её место.
-type Instruction struct{ Text, Skill string }
+// Instruction — ровно одно поле непусто. MissingFile — полный путь файла промпта, которого нет.
+type Instruction struct{ Text, Skill, MissingFile string }
 
-// Datum — именованные данные для промпта.
-type Datum struct{ Name, Description, Text string }
+func New() *Workflow { return &Workflow{} }
 
-// Input — вход запуска процесса.
-type Input struct {
-	Materials  *materials.Materials
-	JournalDir string
-	Level      int               // `level` конфига; 0 — не задан
-	Data       map[string]string // имя и текст
-}
+func (w *Workflow) AddStage(name string) (*Stage, error) { return &Stage{}, nil }
 
-// Executor выполняет один запуск этапа.
-type Executor interface {
-	// Execute зовёт responding, когда модель начала отвечать. Ошибка — сбой LLaMer; срыв этапа — Execution.Failure.
-	Execute(ctx context.Context, l Launch, responding func()) (Execution, error)
-}
+func (w *Workflow) AddCommand(name, description string) (*Command, error) { return &Command{}, nil }
 
-// Launch — запуск этапа и всё, что ему передал скрипт.
-type Launch struct {
-	Stage        *Stage
-	Name         string // имя этапа; у повторного запуска — с номером: logic_2
-	Level        int
-	Visible      []string // запуски, чьи находки видит этап
-	Diffs        []DiffPart
-	Threads      ThreadPart
-	Findings     []*domain.Finding
-	Data         []Datum
-	Instructions []string
-}
+func (w *Workflow) AddData(name, description string) error { return nil }
 
-// DiffPart — переданный этапу дифф: целый или текст его части.
-type DiffPart struct {
-	Whole bool
-	Text  string
-}
+// SetData задаёт текст объявленных данных.
+func (w *Workflow) SetData(name, text string) error { return nil }
 
-// ThreadPart — переданные этапу треды: все треды реквеста или список.
-type ThreadPart struct {
-	Whole bool
-	List  []materials.Thread
-}
+// Start начинает ревью и закрывает объявления: дальше их методы возвращают ошибку.
+func (w *Workflow) Start(in Input, exec Executor) *Review { return &Review{} }
 
-// Execution — итог запуска этапа; Failure nil — этап не сорван.
-type Execution struct {
-	Attempts []*cost.Stage
-	Failure  *Failure
-}
+// Line — как команда пишется в вызове: «review assess».
+func (c *Command) Line() string { return "" }
 
-// Failure — причина срыва этапа; ResetsAt — сброс лимита, если он известен.
-type Failure struct {
-	Reason   string
-	ResetsAt *int64
-}
+func (c *Command) AddOption(o harness.DeclaredOption) error { return nil }
 
-// StageFailedError — скрипт обратился к данным сорванного этапа.
-type StageFailedError struct {
-	Stage string
-	Failure
-	Place string // «файл:строка» обращения
-}
+func (s *Stage) SetDriver(route string) error { return nil }
 
-func (e *StageFailedError) Error() string { return "" }
+func (s *Stage) SetLevel(level int) error { return nil }
 
-// Comment — заметка скрипта; AfterFindings — записана после publish.
-type Comment struct {
-	Text          string
-	AfterFindings bool
-}
+func (s *Stage) SetTimeout(duration string) error { return nil }
 
-// Outcome — итог процесса.
-type Outcome struct {
-	Findings      []*domain.Finding
-	Comments      []Comment
-	Resolved      []*domain.Resolve
-	Gaps, Notices []string
-	NotLaunched   []string
-	Failed        bool
-	Attempts      []*cost.Stage
-}
+func (s *Stage) SetOptional() error { return nil }
 
-// Load исполняет верхний уровень dir/review.js и возвращает объявления вместе со снимком исходников.
-func Load(ctx context.Context, dir string) (*Workflow, error) { return nil, nil }
+func (s *Stage) UseProjectInstructions() error { return nil }
 
-// Run исполняет exports.review. Outcome не nil и при ошибке: в нём расход уже прошедших этапов.
-func (w *Workflow) Run(ctx context.Context, in Input, exec Executor) (*Outcome, error) {
-	return nil, nil
-}
+func (s *Stage) AddInstruction(i Instruction) error { return nil }
+
+func (s *Stage) AddSkill(name string) error { return nil }
+
+// AllowCommand разрешает агенту команду: «rg», «review finding».
+func (s *Stage) AllowCommand(command string) error { return nil }
+
+// RequireCommand разрешает команду `review`, без вызова которой этап сорван.
+func (s *Stage) RequireCommand(command string) error { return nil }
+
+// LevelOr — уровень этапа, а если он не задан — fallback.
+func (s *Stage) LevelOr(fallback int) int { return 0 }

@@ -1,70 +1,59 @@
 package main_test
 
 import (
-	"os"
+	"context"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 
 	"github.com/hakastein/llamer/internal/config"
-	"github.com/hakastein/llamer/internal/workflow"
+	"github.com/hakastein/llamer/internal/script"
+	"github.com/hakastein/llamer/internal/stages"
 	"github.com/hakastein/smith/drivers"
-	_ "github.com/hakastein/smith/drivers/antigravity"
-	_ "github.com/hakastein/smith/drivers/claude"
-	_ "github.com/hakastein/smith/drivers/codex"
+	"github.com/hakastein/smith/skills"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestExampleReview(t *testing.T) {
 	t.Parallel()
-	const root = "examples/review"
+	root, err := filepath.Abs("examples/review")
+	require.NoError(t, err)
 	factories := map[string]drivers.Factory{}
-	for _, name := range drivers.Names() {
-		factories[name] = drivers.Get(name)
+	for _, name := range []string{"claude", "codex", "antigravity"} {
+		factories[name] = drivers.Factory{Gaps: func(context.Context, drivers.Settings, map[string]string) []drivers.Gap { return nil }}
 	}
 	cfg, err := config.Load(filepath.Join(root, config.File), factories, nil)
 	require.NoError(t, err)
-	flow, err := workflow.Load(t.Context(), filepath.Join(root, ".llamer/workflows"))
+	loaded, err := script.Load(t.Context(), filepath.Join(root, ".llamer/workflows"))
 	require.NoError(t, err)
-	require.NotNil(t, flow)
+	require.NotNil(t, loaded)
+	t.Cleanup(loaded.Close)
+	library, err := skills.LoadLibrary(fstest.MapFS{}, append(cfg.SkillPaths, filepath.Join(root, ".llamer/skills")))
+	require.NoError(t, err)
 
-	var names []string
-	skills := map[string][]string{}
-	for _, stage := range flow.Stages {
-		names = append(names, stage.Name)
-		used := stage.Skills
+	ready := stages.Check(t.Context(), loaded.Workflow, cfg, library, nil)
+	assert.Empty(t, ready.Gaps)
+	assert.Empty(t, ready.Notices)
+
+	used := map[string][]string{}
+	for _, stage := range loaded.Workflow.Stages {
+		names := append([]string{}, stage.Skills...)
 		for _, instruction := range stage.Instructions {
 			if instruction.Skill != "" {
-				used = append(used, instruction.Skill)
+				names = append(names, instruction.Skill)
 			}
 		}
-		for _, name := range used {
-			skills[stage.Name] = append(skills[stage.Name], name)
-			_, err := os.Stat(filepath.Join(root, ".llamer/skills", name, "SKILL.md"))
-			assert.NoError(t, err)
-		}
-
-		route, level := stage.Driver, stage.Level
-		if route == "" {
-			route = cfg.Driver
-		}
-		if level == 0 {
-			level = cfg.Level
-		}
-		assert.Positive(t, level, stage.Name)
-		profiles := cfg.Graph.Leaves(route)
-		assert.NotEmpty(t, profiles, stage.Name)
-		for _, profile := range profiles {
-			assert.LessOrEqual(t, level, len(cfg.Levels[profile]), stage.Name)
-		}
+		used[stage.Name] = names
 	}
-	assert.ElementsMatch(t, []string{"assess", "threads", "logic", "quality", "comments", "tests", "dedupe", "skeptic"}, names)
 	assert.Equal(t, map[string][]string{
 		"assess":   {"assessing-review-scope"},
+		"threads":  {},
 		"logic":    {"reviewing-business-logic"},
 		"quality":  {"reviewing-code-quality"},
 		"comments": {"reviewing-code-comments"},
 		"tests":    {"reviewing-unit-tests"},
+		"dedupe":   {},
 		"skeptic":  {"refuting-review-findings"},
-	}, skills)
+	}, used)
 }

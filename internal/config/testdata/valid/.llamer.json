@@ -1,0 +1,11 @@
+{
+  "version": 4,
+  "driver": "pool",
+  "level": 3,
+  "skillPaths": ["skills"],
+  "drivers": {
+    "a": { "type": "claude" },
+    "b": { "type": "codex" },
+    "pool": { "type": "fallback", "candidates": ["a", "b"] }
+  }
+}
