@@ -2,8 +2,6 @@ package reviewartifacts
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +15,7 @@ import (
 
 type Run struct {
 	*artifacts.Run
-	journalDir, attemptsDir, briefsDir string
+	journalDir, briefsDir string
 }
 
 func Open(root string, startedAt time.Time) (*Run, error) {
@@ -26,10 +24,9 @@ func Open(root string, startedAt time.Time) (*Run, error) {
 		return nil, err
 	}
 	r := &Run{
-		Run:         base,
-		journalDir:  filepath.Join(base.Path, "journal"),
-		attemptsDir: filepath.Join(base.Path, "journal-attempts"),
-		briefsDir:   filepath.Join(base.Path, "briefs"),
+		Run:        base,
+		journalDir: filepath.Join(base.Path, "journal"),
+		briefsDir:  filepath.Join(base.Path, "briefs"),
 	}
 	for _, dir := range []string{r.journalDir, r.briefsDir} {
 		if err := os.MkdirAll(dir, 0o777); err != nil {
@@ -39,22 +36,9 @@ func Open(root string, startedAt time.Time) (*Run, error) {
 	return r, nil
 }
 
-func (r *Run) OpenJournal(name string) *domain.Journal { return domain.OpenJournal(r.journalDir, name) }
+func (r *Run) JournalDir() string { return r.journalDir }
 
-// ArchiveJournal переносит журнал сорванной попытки в journal-attempts: в состояние запуска её события не входят.
-func (r *Run) ArchiveJournal(stageID string, attempt int) error {
-	src := filepath.Join(r.journalDir, stageID+".jsonl")
-	if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(r.attemptsDir, 0o777); err != nil {
-		return err
-	}
-	dst := filepath.Join(r.attemptsDir, fmt.Sprintf("%s-%d.jsonl", stageID, attempt))
-	return os.Rename(src, dst)
-}
+func (r *Run) OpenJournal(name string) *domain.Journal { return domain.OpenJournal(r.journalDir, name) }
 
 func (r *Run) SaveBrief(stageKey string, brief *harness.Brief) (string, error) {
 	data, err := json.MarshalIndent(brief, "", "  ")
@@ -68,17 +52,7 @@ func (r *Run) SaveBrief(stageKey string, brief *harness.Brief) (string, error) {
 // RedactJournals вымарывает секреты в журналах этапов: харнесс пишет журналы
 // в окружении этапа, где значений секретов llamer нет.
 func (r *Run) RedactJournals() error {
-	if err := redactJournalDir(r.journalDir); err != nil {
-		return err
-	}
-	if _, err := os.Stat(r.attemptsDir); err == nil {
-		return redactJournalDir(r.attemptsDir)
-	}
-	return nil
-}
-
-func redactJournalDir(dir string) error {
-	entries, err := os.ReadDir(dir)
+	entries, err := os.ReadDir(r.journalDir)
 	if err != nil {
 		return err
 	}
@@ -86,7 +60,7 @@ func redactJournalDir(dir string) error {
 		if !strings.HasSuffix(e.Name(), ".jsonl") {
 			continue
 		}
-		path := filepath.Join(dir, e.Name())
+		path := filepath.Join(r.journalDir, e.Name())
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err

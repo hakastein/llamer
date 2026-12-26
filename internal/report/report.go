@@ -3,7 +3,9 @@
 package report
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hakastein/llamer/internal/domain"
@@ -28,36 +30,14 @@ func PluralRu(n int, one, few, many string) string {
 	return many
 }
 
-const AssessmentMarker = "<!-- llamer-assessment -->"
-
-var (
-	natureTitles = map[string]string{"mechanical": "механическое", "behavioral": "содержательное"}
-	riskTitles   = map[string]string{"low": "низкий", "medium": "средний", "high": "высокий"}
-)
-
-func titled(titles map[string]string, v string) string {
-	if t, ok := titles[v]; ok {
-		return t
-	}
-	return v
-}
-
-func riskNote(assessment *domain.Assessment, scale int, signals materials.Signals, reviewed string) string {
-	parts := []string{
-		"**Оценка перед разбором**", "",
-		"Изменение " + titled(natureTitles, assessment.Nature) + ", риск " + titled(riskTitles, assessment.Risk) + ".", "",
-		"Обоснование: " + assessment.Reason, "",
-		fmt.Sprintf("Разбор идёт на уровне %d из %d.", assessment.Level, scale), "",
-		signals.Summary(),
-	}
-	if reviewed != "" {
-		parts = append(parts, "", reviewed)
-	}
-	return strings.Join(parts, "\n")
-}
-
 // FailureFor — срыв ревью: у *workflow.StageError своя причина, у остального — script.
-func FailureFor(err error) Failure { return Failure{} }
+func FailureFor(err error) Failure {
+	var stageErr *workflow.StageError
+	if errors.As(err, &stageErr) {
+		return Failure{Reason: stageErr.Reason, Detail: err.Error(), ResetsAt: stageErr.ResetsAt}
+	}
+	return Failure{Reason: "script", Detail: err.Error()}
+}
 
 func files(n int) string {
 	return fmt.Sprintf("%d %s", n, PluralRu(n, "файл", "файла", "файлов"))
@@ -127,77 +107,6 @@ func nothingOwnNote(task *materials.TaskChanges, markSha string) string {
 	return gitlab.WithRevisionMark(gitlab.StatusMarker+"\n_"+NothingOwnText(task)+"_\n\n"+ScopeBlock(task), markSha)
 }
 
-// Shortfall — чего ревью не проверило: Gaps — в отчёт, Author — в сводку MR, Notices на код выхода не влияют.
-type Shortfall struct {
-	Gaps, Author, Notices []string
-	Failed                int
-}
-
-// Срыв ветки, чей этап отработал в другой ветке, попадает в Notices.
-func collectShortfall(state *domain.State, unpublished []*domain.Finding, done map[string]bool) Shortfall {
-	s := Shortfall{Gaps: []string{}, Author: []string{}, Notices: []string{}}
-	for _, stop := range state.Stopped {
-		name := stop.Name
-		if name == "" {
-			name = stop.Stage
-		}
-		s.Gaps = append(s.Gaps, "этап «"+name+"» прекратил работу: "+stop.Reason)
-	}
-	for _, f := range state.Failures {
-		line := "этап «" + f.Stage + "» сорвался: " + f.Reason
-		if done[f.Key] {
-			notice := line + " — этап «" + f.Key + "» отработал в другой ветке"
-			s.Notices = append(s.Notices, notice)
-			s.Author = append(s.Author, notice)
-		} else {
-			s.Failed++
-			s.Gaps = append(s.Gaps, line)
-		}
-	}
-	var noVerdict []string
-	for _, f := range state.Findings {
-		if f.AwaitsVerdict() {
-			noVerdict = append(noVerdict, fmt.Sprintf("#%d", f.ID))
-		}
-	}
-	if len(noVerdict) > 0 {
-		s.Gaps = append(s.Gaps, fmt.Sprintf("скептик не проверил находок: %d (%s)", len(noVerdict), strings.Join(noVerdict, ", ")))
-	}
-	if state.Assessment == nil {
-		s.Gaps = append(s.Gaps, "вердикта оценщика в журнале нет")
-	}
-	if state.SkippedLines > 0 {
-		s.Gaps = append(s.Gaps, fmt.Sprintf("повреждённых строк журнала: %d, эти записи потеряны", state.SkippedLines))
-	}
-	if len(unpublished) > 0 {
-		places := make([]string, len(unpublished))
-		for i, f := range unpublished {
-			places[i] = f.At()
-		}
-		line := fmt.Sprintf("не опубликовано замечаний: %d (%s)", len(unpublished), strings.Join(places, ", "))
-		s.Gaps = append(s.Gaps, line)
-		s.Author = append(s.Author, line)
-	}
-	return s
-}
-
-func summaryComment(summaries []*domain.Summary, gaps []string) string {
-	var parts []string
-	for _, s := range summaries {
-		if text := strings.TrimSpace(s.Text); text != "" {
-			parts = append(parts, "**"+s.Stage+"**: "+text)
-		}
-	}
-	if len(gaps) > 0 {
-		lines := []string{"### Ревью неполное", ""}
-		for _, g := range gaps {
-			lines = append(lines, "- "+g)
-		}
-		parts = append(parts, strings.Join(lines, "\n"))
-	}
-	return strings.Join(parts, "\n\n")
-}
-
 // CollectDropped — строки лога о находках, снятых дедупликацией и скептиком.
 func CollectDropped(findings []*domain.Finding) []string {
 	var lines, duplicates, refuted []string
@@ -219,26 +128,14 @@ func CollectDropped(findings []*domain.Finding) []string {
 
 type Review struct {
 	Outcome   *workflow.Outcome
-	Journal   *domain.State
 	Materials *materials.Materials
 	Stages    []*cost.Stage
-	Done      map[string]bool // ключи этапов, считающихся выполненными
 	MarkSha   string
 	ElapsedMs int64
-	Scale     int // верх шкалы оценщика
 
 	repeats []string
 	kept    []*domain.Finding
 	split   bool
-}
-
-func (r *Review) Assessment() *domain.Assessment { return r.Journal.Assessment }
-
-func (r *Review) RiskNote() string {
-	if r.Assessment() == nil {
-		return ""
-	}
-	return riskNote(r.Assessment(), r.Scale, r.Materials.Signals, ScopeBlock(r.Materials.Task))
 }
 
 func (r *Review) BaseSha() string { return r.Materials.BaseSha() }
@@ -262,7 +159,7 @@ func (r *Review) doSplit() {
 	}
 	r.split = true
 	seen := map[string]bool{}
-	for _, f := range r.Journal.Surviving() {
+	for _, f := range r.Outcome.Findings {
 		if seen[f.Key()] {
 			r.repeats = append(r.repeats, "находка "+f.At()+": дословный повтор снят")
 			continue
@@ -272,27 +169,52 @@ func (r *Review) doSplit() {
 	}
 }
 
-func (r *Review) Shortfall(unpublished []*domain.Finding) Shortfall {
-	return collectShortfall(r.Journal, unpublished, r.Done)
+func (r *Review) Gaps(unpublished []*domain.Finding) []string {
+	gaps := slices.Clone(r.Outcome.Gaps)
+	if gaps == nil {
+		gaps = []string{}
+	}
+	if len(unpublished) > 0 {
+		places := make([]string, len(unpublished))
+		for i, f := range unpublished {
+			places[i] = f.At()
+		}
+		gaps = append(gaps, fmt.Sprintf("не опубликовано замечаний: %d (%s)", len(unpublished), strings.Join(places, ", ")))
+	}
+	return gaps
 }
 
-// Summary — пустая сводка не должна стать пустым комментарием в MR.
-func (r *Review) Summary(unpublished []*domain.Finding) string {
-	return summaryComment(r.Journal.Summaries, r.Shortfall(unpublished).Author)
+func (r *Review) Notices() []string {
+	if len(r.Outcome.Notices) == 0 {
+		return []string{}
+	}
+	return slices.Clone(r.Outcome.Notices)
 }
 
 func (r *Review) Status(unpublished []*domain.Finding) string {
-	status := "_Ревью выполнено._"
+	parts := []string{gitlab.StatusMarker}
 	if n := len(unpublished); n > 0 {
-		status = fmt.Sprintf("_Ревью выполнено, %d %s опубликовать не удалось — см. сводку._", n, PluralRu(n, "замечание", "замечания", "замечаний"))
+		places := make([]string, n)
+		for i, f := range unpublished {
+			places[i] = "- `" + f.At() + "`"
+		}
+		parts = append(parts, fmt.Sprintf("_Ревью выполнено, %d %s опубликовать не удалось:_\n\n%s",
+			n, PluralRu(n, "замечание", "замечания", "замечаний"), strings.Join(places, "\n")))
+	} else {
+		parts = append(parts, "_Ревью выполнено._")
 	}
-	stats := runStats(r.Stages, r.ElapsedMs)
-	// Метка — точка отсчёта `--since-last`: при неполном ревью она скрыла бы непроверенные изменения.
+	if r.Materials != nil && r.Materials.Task != nil {
+		parts = append(parts, ScopeBlock(r.Materials.Task))
+	}
+	if len(r.Stages) > 0 {
+		parts = append(parts, runStats(r.Stages, r.ElapsedMs))
+	}
+	// Метка — точка отсчёта `--since-last`: ставится только когда gaps пуст и всё опубликовано.
 	mark := ""
-	if len(unpublished) == 0 && r.Shortfall(unpublished).Failed == 0 && len(r.Journal.Stopped) == 0 {
+	if len(unpublished) == 0 && len(r.Outcome.Gaps) == 0 {
 		mark = r.MarkSha
 	}
-	return gitlab.WithRevisionMark(gitlab.StatusMarker+"\n"+status+"\n\n"+stats, mark)
+	return gitlab.WithRevisionMark(strings.Join(parts, "\n\n"), mark)
 }
 
 func formatDuration(ms int64) string {

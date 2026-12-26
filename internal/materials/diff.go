@@ -6,11 +6,13 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/bluekeyes/go-gitdiff/gitdiff"
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/hakastein/llamer/internal/git"
 	gl "gitlab.com/gitlab-org/api/client-go"
 )
@@ -64,12 +66,33 @@ func (s *Side) of(file string) *Lines {
 // строку парой «старый номер, новый номер», и без неё многострочный тред
 // создаётся, но подсветка диапазона не встаёт.
 func ParseUnifiedDiff(text string) (added, removed *Side, err error) {
+	added, removed, _, _, err = parseUnified(text)
+	return added, removed, err
+}
+
+func parseUnified(text string) (added, removed *Side, statuses map[string]Status, renamedFrom map[string]string, err error) {
 	files, _, err := gitdiff.Parse(strings.NewReader(text))
 	if err != nil {
-		return nil, nil, fmt.Errorf("дифф не разобран: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("дифф не разобран: %w", err)
 	}
 	added, removed = newSide(), newSide()
+	statuses, renamedFrom = map[string]Status{}, map[string]string{}
 	for _, f := range files {
+		switch {
+		case f.IsNew || f.OldName == "":
+			if f.NewName != "" {
+				statuses[f.NewName] = StatusAdded
+			}
+		case f.IsDelete || f.NewName == "":
+			if f.OldName != "" {
+				statuses[f.OldName] = StatusDeleted
+			}
+		case f.IsRename || (f.OldName != "" && f.NewName != "" && f.OldName != f.NewName):
+			statuses[f.NewName] = StatusRenamed
+			renamedFrom[f.NewName] = f.OldName
+		default:
+			statuses[f.NewName] = StatusModified
+		}
 		if f.IsBinary || len(f.TextFragments) == 0 {
 			continue
 		}
@@ -102,7 +125,7 @@ func ParseUnifiedDiff(text string) (added, removed *Side, err error) {
 			}
 		}
 	}
-	return added, removed, nil
+	return added, removed, statuses, renamedFrom, nil
 }
 
 // Diff — изменения по файлам.
@@ -118,13 +141,32 @@ type Diff struct {
 	widened        map[int]string
 	// Путь до переименования: GitLab не принимает позицию, где old_path равен
 	// new_path у переименованного файла, и вешает тред на реквест целиком.
-	renamedFrom map[string]string
-	SourceText  *string
+	renamedFrom  map[string]string
+	statuses     map[string]Status
+	commentsOnly bool
+	SourceText   *string
+}
+
+func statusFromGit(code string) Status {
+	if len(code) == 0 {
+		return StatusModified
+	}
+	switch code[0] {
+	case 'A':
+		return StatusAdded
+	case 'D':
+		return StatusDeleted
+	case 'R':
+		return StatusRenamed
+	default:
+		return StatusModified
+	}
 }
 
 // OverRange — дифф между ревизиями репозитория.
 func OverRange(ctx context.Context, baseRef string, revs []string, cwd string) (*Diff, error) {
 	renamed := map[string]string{}
+	statuses := map[string]Status{}
 	out, err := git.Git(ctx, append([]string{"diff", "--name-status"}, revs...), cwd)
 	if err != nil {
 		return nil, err
@@ -143,6 +185,7 @@ func OverRange(ctx context.Context, baseRef string, revs []string, cwd string) (
 			renamed[parts[2]] = p
 			p = parts[2]
 		}
+		statuses[p] = statusFromGit(parts[0])
 		files = append(files, p)
 	}
 	narrow, err := git.Git(ctx, append([]string{"diff", "-U0"}, revs...), cwd)
@@ -155,7 +198,7 @@ func OverRange(ctx context.Context, baseRef string, revs []string, cwd string) (
 	}
 	// Узкий дифф уже посчитан — кладём в кэш ширин, чтобы Text(0) не звал git второй раз.
 	return &Diff{BaseRef: baseRef, Files: files, Added: added, Removed: removed, Revs: revs, cwd: cwd,
-		widened: map[int]string{0: narrow}, renamedFrom: renamed}, nil
+		widened: map[int]string{0: narrow}, renamedFrom: renamed, statuses: statuses}, nil
 }
 
 // FromMergeDiff — дифф реквеста от GitLab; широкий контекст — из файлов рабочего дерева.
@@ -181,8 +224,19 @@ func FromMergeDiff(files []*gl.MergeRequestDiff, baseRef, cwd string) (*Diff, er
 		return nil, err
 	}
 	for _, f := range files {
-		if f.RenamedFile && f.OldPath != "" {
-			d.renamedFrom[f.NewPath] = f.OldPath
+		name := f.NewPath
+		switch {
+		case f.NewFile:
+			d.statuses[name] = StatusAdded
+		case f.DeletedFile:
+			d.statuses[f.OldPath] = StatusDeleted
+		case f.RenamedFile:
+			d.statuses[name] = StatusRenamed
+			if f.OldPath != "" {
+				d.renamedFrom[name] = f.OldPath
+			}
+		default:
+			d.statuses[name] = StatusModified
 		}
 	}
 	d.read = FileReader(cwd)
@@ -193,7 +247,7 @@ func FromMergeDiff(files []*gl.MergeRequestDiff, baseRef, cwd string) (*Diff, er
 
 // FromText — дифф из готового текста; files nil — файлы обеих сторон.
 func FromText(text, baseRef string, files []string) (*Diff, error) {
-	added, removed, err := ParseUnifiedDiff(text)
+	added, removed, statuses, renamedFrom, err := parseUnified(text)
 	if err != nil {
 		return nil, err
 	}
@@ -208,13 +262,13 @@ func FromText(text, baseRef string, files []string) (*Diff, error) {
 		}
 	}
 	return &Diff{BaseRef: baseRef, Files: files, Added: added, Removed: removed, Revs: []string{baseRef, "HEAD"},
-		widened: map[int]string{0: text}, renamedFrom: map[string]string{}, SourceText: &text}, nil
+		widened: map[int]string{0: text}, renamedFrom: renamedFrom, statuses: statuses, SourceText: &text}, nil
 }
 
 // NewDiff — дифф файлов между ревизиями с уже известным переименованием (команда `review diff`).
 func NewDiff(baseRef string, files, revs []string, cwd string, renamedFrom map[string]string) *Diff {
 	return &Diff{BaseRef: baseRef, Files: files, Added: newSide(), Removed: newSide(), Revs: revs, cwd: cwd,
-		widened: map[int]string{}, renamedFrom: renamedFrom}
+		widened: map[int]string{}, renamedFrom: renamedFrom, statuses: map[string]Status{}}
 }
 
 func (d *Diff) OldPathOf(file string) string {
@@ -234,21 +288,152 @@ const (
 	StatusRenamed  Status = "renamed"
 )
 
-func (d *Diff) Status(file string) Status { return "" }
-
-// Only — дифф файлов, подходящих под маски; неверная маска — doublestar.ErrBadPattern.
-// Возвращает всегда новый *Diff: целый дифф отличают от части по указателю.
-func (d *Diff) Only(masks ...string) (*Diff, error) {
-	return &Diff{Added: newSide(), Removed: newSide()}, nil
+func (d *Diff) Status(file string) Status {
+	if st, ok := d.statuses[file]; ok {
+		return st
+	}
+	if _, ok := d.renamedFrom[file]; ok {
+		return StatusRenamed
+	}
+	if slices.Contains(d.Files, file) {
+		return StatusModified
+	}
+	return ""
 }
 
-func (d *Diff) MatchesAny(masks ...string) (bool, error) { return false, nil }
+func splitMasks(masks []string) (include, exclude []string, err error) {
+	for _, m := range masks {
+		pattern := strings.TrimPrefix(m, "!")
+		if !doublestar.ValidatePattern(pattern) {
+			return nil, nil, fmt.Errorf("неверная маска «%s»", m)
+		}
+		if strings.HasPrefix(m, "!") {
+			exclude = append(exclude, pattern)
+		} else {
+			include = append(include, pattern)
+		}
+	}
+	return include, exclude, nil
+}
+
+func matchMasks(include, exclude []string, file string) bool {
+	hits := func(list []string) bool {
+		for _, m := range list {
+			if doublestar.MatchUnvalidated(m, file) {
+				return true
+			}
+		}
+		return false
+	}
+	return (len(include) == 0 || hits(include)) && !hits(exclude)
+}
+
+func copySideFile(dst, src *Side, file string) {
+	if src == nil {
+		return
+	}
+	lines := src.Get(file)
+	if lines == nil {
+		return
+	}
+	target := dst.of(file)
+	for _, n := range lines.Order {
+		target.set(n, lines.ByNum[n])
+	}
+}
+
+// Only — дифф файлов, подходящих под маски.
+// Возвращает всегда новый *Diff: целый дифф отличают от части по указателю.
+func (d *Diff) Only(masks ...string) (*Diff, error) {
+	include, exclude, err := splitMasks(masks)
+	if err != nil {
+		return nil, err
+	}
+	out := &Diff{
+		BaseRef:      d.BaseRef,
+		Added:        newSide(),
+		Removed:      newSide(),
+		Revs:         slices.Clone(d.Revs),
+		cwd:          d.cwd,
+		read:         d.read,
+		widened:      map[int]string{},
+		renamedFrom:  map[string]string{},
+		statuses:     map[string]Status{},
+		commentsOnly: d.commentsOnly,
+	}
+	for _, f := range d.Files {
+		if !matchMasks(include, exclude, f) {
+			continue
+		}
+		out.Files = append(out.Files, f)
+		if st, ok := d.statuses[f]; ok {
+			out.statuses[f] = st
+		}
+		oldPath := d.OldPathOf(f)
+		if old, ok := d.renamedFrom[f]; ok {
+			out.renamedFrom[f] = old
+		}
+		copySideFile(out.Added, d.Added, f)
+		copySideFile(out.Removed, d.Removed, oldPath)
+		if oldPath != f {
+			copySideFile(out.Removed, d.Removed, f)
+		}
+	}
+	return out, nil
+}
+
+func (d *Diff) MatchesAny(masks ...string) (bool, error) {
+	include, exclude, err := splitMasks(masks)
+	if err != nil {
+		return false, err
+	}
+	for _, f := range d.Files {
+		if matchMasks(include, exclude, f) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 // Comments — часть диффа: добавленные комментарии, при печати — с кодом под ними.
-func (d *Diff) Comments() *Diff { return &Diff{Added: newSide(), Removed: newSide()} }
+func (d *Diff) Comments() *Diff {
+	out := &Diff{
+		BaseRef:      d.BaseRef,
+		Added:        newSide(),
+		Removed:      newSide(),
+		Revs:         slices.Clone(d.Revs),
+		cwd:          d.cwd,
+		read:         d.read,
+		widened:      map[int]string{},
+		renamedFrom:  map[string]string{},
+		statuses:     map[string]Status{},
+		commentsOnly: true,
+	}
+	for _, c := range d.AddedCommentLines() {
+		out.Files = append(out.Files, c.File)
+		if st, ok := d.statuses[c.File]; ok {
+			out.statuses[c.File] = st
+		}
+		if old, ok := d.renamedFrom[c.File]; ok {
+			out.renamedFrom[c.File] = old
+		}
+		src := d.Added.Get(c.File)
+		dst := out.Added.of(c.File)
+		for _, n := range c.Numbers {
+			dst.set(n, src.ByNum[n])
+		}
+	}
+	return out
+}
 
 // RepeatedShare — доля однотипных однострочных ханков.
-func (d *Diff) RepeatedShare(ctx context.Context) (float64, error) { return 0, nil }
+func (d *Diff) RepeatedShare(ctx context.Context) (float64, error) {
+	narrow, err := d.Text(ctx, 0)
+	if err != nil {
+		return 0, err
+	}
+	return MechanicalShare(narrow), nil
+}
 
 func (d *Diff) IsEmpty() bool { return len(d.Files) == 0 }
 
@@ -308,6 +493,9 @@ func (d *Diff) PairAt(file string, line int, deleted bool) (oldLine, newLine int
 func (d *Diff) Text(ctx context.Context, context int) (string, error) {
 	if len(d.Files) == 0 {
 		return "", nil
+	}
+	if d.commentsOnly {
+		return CommentsContext(d, d.cwd), nil
 	}
 	if text, ok := d.widened[context]; ok {
 		return text, nil

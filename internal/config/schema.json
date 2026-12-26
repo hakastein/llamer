@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "LLaMer .llamer.json v3",
+  "title": "LLaMer .llamer.json v4",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,63 +10,26 @@
   ],
   "properties": {
     "version": {
-      "const": 3
-    },
-    "skillPaths": {
-      "$ref": "#/$defs/texts"
-    },
-    "allow": {
-      "$ref": "#/$defs/commands"
-    },
-    "prompt": {
-      "$ref": "#/$defs/prompt"
+      "const": 4
     },
     "driver": {
-      "$ref": "#/$defs/text"
-    },
-    "prices": {
-      "$ref": "#/$defs/text"
-    },
-    "timeout": {
       "$ref": "#/$defs/text"
     },
     "drivers": {
       "type": "object",
       "additionalProperties": {
-        "$ref": "#/$defs/driverNode"
+        "type": "object"
       }
     },
-    "stages": {
-      "type": "object",
-      "properties": {
-        "assess": {
-          "$ref": "#/$defs/openingStage"
-        },
-        "threads": {
-          "$ref": "#/$defs/openingStage"
-        },
-        "dedupe": {
-          "$ref": "#/$defs/serviceStage"
-        },
-        "skeptic": {
-          "$ref": "#/$defs/serviceStage"
-        },
-        "logic": {
-          "$ref": "#/$defs/builtinStage"
-        },
-        "quality": {
-          "$ref": "#/$defs/builtinStage"
-        },
-        "comments": {
-          "$ref": "#/$defs/builtinStage"
-        },
-        "tests": {
-          "$ref": "#/$defs/builtinStage"
-        }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/ownStage"
-      }
+    "level": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "skillPaths": {
+      "$ref": "#/$defs/texts"
+    },
+    "prices": {
+      "$ref": "#/$defs/text"
     }
   },
   "$defs": {
@@ -79,59 +42,6 @@
       "items": {
         "$ref": "#/$defs/text"
       }
-    },
-    "commands": {
-      "type": "array",
-      "items": {
-        "type": "string",
-        "pattern": "^[\\w./:@=+-]+( [\\w./:@=+-]+)*$"
-      }
-    },
-    "level": {
-      "type": [
-        "integer",
-        "string"
-      ]
-    },
-    "skills": {
-      "type": [
-        "object",
-        "null"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "always": {
-          "$ref": "#/$defs/texts"
-        },
-        "onDemand": {
-          "$ref": "#/$defs/texts"
-        }
-      }
-    },
-    "prompt": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "protocol": {
-          "$ref": "#/$defs/text"
-        },
-        "plan": {
-          "$ref": "#/$defs/text"
-        }
-      }
-    },
-    "driverNode": {
-      "oneOf": [
-        {
-          "$ref": "#/$defs/leafDriver"
-        },
-        {
-          "$ref": "#/$defs/compositeDriver"
-        },
-        {
-          "$ref": "#/$defs/parallelDriver"
-        }
-      ]
     },
     "leafDriver": {
       "type": "object",
@@ -210,141 +120,6 @@
             "run",
             "stage"
           ]
-        }
-      }
-    },
-    "parallelDriver": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "type",
-        "candidates"
-      ],
-      "properties": {
-        "type": {
-          "const": "parallel"
-        },
-        "candidates": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/text"
-          }
-        },
-        "require": {
-          "enum": [
-            "any",
-            "all"
-          ]
-        }
-      }
-    },
-    "openingStage": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "driver": {
-          "$ref": "#/$defs/text"
-        },
-        "skills": {
-          "$ref": "#/$defs/skills"
-        },
-        "level": {
-          "$ref": "#/$defs/level"
-        },
-        "timeout": {
-          "$ref": "#/$defs/text"
-        },
-        "allow": {
-          "$ref": "#/$defs/commands"
-        },
-        "prompt": {
-          "$ref": "#/$defs/prompt"
-        }
-      }
-    },
-    "serviceStage": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "driver": {
-          "$ref": "#/$defs/text"
-        },
-        "skills": {
-          "$ref": "#/$defs/skills"
-        },
-        "level": {
-          "$ref": "#/$defs/level"
-        },
-        "timeout": {
-          "$ref": "#/$defs/text"
-        },
-        "allow": {
-          "$ref": "#/$defs/commands"
-        },
-        "prompt": {
-          "$ref": "#/$defs/prompt"
-        }
-      }
-    },
-    "builtinStage": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "driver": {
-          "$ref": "#/$defs/text"
-        },
-        "skills": {
-          "$ref": "#/$defs/skills"
-        },
-        "level": {
-          "$ref": "#/$defs/level"
-        },
-        "timeout": {
-          "$ref": "#/$defs/text"
-        },
-        "paths": {
-          "$ref": "#/$defs/texts"
-        },
-        "allow": {
-          "$ref": "#/$defs/commands"
-        },
-        "prompt": {
-          "$ref": "#/$defs/prompt"
-        }
-      }
-    },
-    "ownStage": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "task"
-      ],
-      "properties": {
-        "task": {
-          "$ref": "#/$defs/text"
-        },
-        "driver": {
-          "$ref": "#/$defs/text"
-        },
-        "skills": {
-          "$ref": "#/$defs/skills"
-        },
-        "level": {
-          "$ref": "#/$defs/level"
-        },
-        "timeout": {
-          "$ref": "#/$defs/text"
-        },
-        "paths": {
-          "$ref": "#/$defs/texts"
-        },
-        "allow": {
-          "$ref": "#/$defs/commands"
-        },
-        "prompt": {
-          "$ref": "#/$defs/prompt"
         }
       }
     }

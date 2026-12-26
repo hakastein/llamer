@@ -21,7 +21,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const Help = `llamer — агентное ревью изменений: оценка, этапы ревью, дедупликация, скептик.
+const Help = `llamer — агентное ревью изменений по скрипту процесса (.llamer/workflows/review.js).
 
 Что ревьюить:
   --mr <url|project!iid>      merge request в GitLab (нужен GITLAB_TOKEN; для project!iid — GITLAB_URL);
@@ -30,27 +30,27 @@ const Help = `llamer — агентное ревью изменений: оце�
                               голова: ревизия, рабочее дерево с неотслеживаемыми или индекс
   --base <ревизия>            база: дифф от этой ревизии до головы
   --exclude <ревизия>         исключить всё, что достижимо из ревизии; повторяемый, с --base не сочетается
-  --task <файл>               текст задачи: этапы сверяют с ним реализацию
+  --data <имя>=<файл>         текст объявленных процессом данных из файла; повторяемый
 
 Без --mr нужны --head и ровно одно из --base или --exclude; с --mr --head и --base не задаются.
 
 Выход:
   по умолчанию                YAML-результат в stdout и в .llamer/<запуск>/result.yaml, отчёт report.md рядом
-  --publish gitlab            треды, заметка о рисках, сводка и статус в MR (только с --mr)
+  --publish gitlab            заметки, закрытие тредов, треды находок и статус в MR (только с --mr)
   --dry-run                   ничего не публиковать: отчёт вместо --publish (только с --mr)
   --since-last                только изменения после прошлого ревью LLaMer в MR (только с --mr)
 
 Прочее:
   --config <файл>             конфиг вместо .llamer.json в корне репозитория; .llamer.local.json рядом с ним накладывается
-  --preflight                 проверить окружение, напечатать пробелы в YAML и выйти
+  --preflight                 проверить окружение и процесс, напечатать пробелы в YAML и выйти
   --version                   версия LLaMer
   -h, --help                  эта справка
 `
 
 func usage(message string) error { return &runenv.InputError{Message: message} }
 
-// check — сочетания флагов; set — задан ли флаг.
-func check(o *review.Options, set func(string) bool) error {
+// check — сочетания флагов и разбор --data; set — задан ли флаг.
+func check(o *review.Options, rawData []string, set func(string) bool) error {
 	mr := set("mr")
 	switch {
 	case mr && (set("head") || set("base")):
@@ -67,6 +67,23 @@ func check(o *review.Options, set func(string) bool) error {
 	for _, flag := range []string{"publish", "dry-run", "since-last"} {
 		if set(flag) && !mr {
 			return usage("--" + flag + " — только вместе с --mr")
+		}
+	}
+	if len(rawData) > 0 {
+		o.Data = make(map[string]string, len(rawData))
+		for _, item := range rawData {
+			name, file, ok := strings.Cut(item, "=")
+			if !ok || name == "" || file == "" {
+				return usage("--data " + item + ": ожидается <имя>=<файл>")
+			}
+			if _, exists := o.Data[name]; exists {
+				return usage("--data " + name + ": имя указано повторно")
+			}
+			bytes, err := os.ReadFile(file)
+			if err != nil {
+				return usage("--data " + item + ": файл не читается (" + err.Error() + ")")
+			}
+			o.Data[name] = strings.TrimSpace(string(bytes))
 		}
 	}
 	o.Input = "revisions"
@@ -126,9 +143,10 @@ func fail(message string) int {
 func Execute(argv []string, stdout io.Writer) int {
 	code := 0
 	o := &review.Options{}
+	var rawData []string
 	root := &cobra.Command{Use: "llamer", Args: cobra.NoArgs, SilenceErrors: true, SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := check(o, cmd.Flags().Changed); err != nil {
+			if err := check(o, rawData, cmd.Flags().Changed); err != nil {
 				return err
 			}
 			factories := make(map[string]drivers.Factory)
@@ -151,7 +169,7 @@ func Execute(argv []string, stdout io.Writer) int {
 	f.StringVar(&o.Base, "base", "", "")
 	f.StringVar(&o.Head, "head", "", "")
 	f.StringArrayVar(&o.Exclude, "exclude", nil, "")
-	f.StringVar(&o.Task, "task", "", "")
+	f.StringArrayVar(&rawData, "data", nil, "")
 	f.StringVar(&o.PublishTo, "publish", "", "")
 	f.BoolVar(&o.DryRun, "dry-run", false, "")
 	f.BoolVar(&o.SinceLast, "since-last", false, "")

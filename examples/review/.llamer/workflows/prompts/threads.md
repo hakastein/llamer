@@ -6,22 +6,6 @@ request. For each of them decide one thing: is it true FOR THE CURRENT code.
 Do not look for new findings, do not pass verdicts on this run's findings, do
 not review the code on its merits — you have one job.
 
-## How This Run Works
-
-[PROTOCOL]
-
-[SKILLS]
-
-## What You Review
-
-Threads:
-
-[THREADS]
-
-[DIFF_ORIGIN]
-
-[PACK]
-
 ## What to Check
 
 Read the remark as a REQUIREMENT, not as an address. It is settled once what
@@ -48,42 +32,6 @@ while a superfluous open one they will close themselves.
 
 Go through every thread on the list, oldest first: a thread you never looked
 at is not a thread you decided to keep. Close a settled one with `resolve`,
-naming in --reason what exactly settled it — an edit, a deletion, the author's
+naming in `--reason` what exactly settled it — an edit, a deletion, the author's
 reply. Write nothing about the ones that stay open: their absence from your
 calls is the decision.
-
-## What Reaches the Author
-
-[HARNESS]
-
-## Your Commands
-
-[COMMANDS]
-
-## How Your Stage Runs
-
-```dot
-digraph threads {
-    "Load the skills" [shape=box];
-    "Take the next thread" [shape=box];
-    "State what it demanded" [shape=box];
-    "Is the demand met at its address?" [shape=diamond];
-    "Ask the navigation tools where it would have been met" [shape=box];
-    "Is it met there?" [shape=diamond];
-    "Close it with resolve" [shape=box];
-    "Threads left?" [shape=diamond];
-    "Done" [shape=doublecircle];
-    "Load the skills" -> "Take the next thread";
-    "Take the next thread" -> "State what it demanded";
-    "State what it demanded" -> "Is the demand met at its address?";
-    "Is the demand met at its address?" -> "Close it with resolve" [label="yes"];
-    "Is the demand met at its address?" -> "Ask the navigation tools where it would have been met" [label="no"];
-    "Ask the navigation tools where it would have been met" -> "Is it met there?";
-    "Is it met there?" -> "Close it with resolve" [label="yes"];
-    "Is it met there?" -> "Threads left?" [label="no, it stays open"];
-    "Close it with resolve" -> "Threads left?";
-    "Threads left?" -> "Take the next thread" [label="yes"];
-    "Threads left?" -> "Done" [label="no"];
-}
-```
-

@@ -72,15 +72,6 @@ type Dupe struct {
 	Reason string `json:"reason"`
 }
 
-// Assessment — вердикт оценщика.
-type Assessment struct {
-	Meta
-	Nature string `json:"nature"`
-	Risk   string `json:"risk"`
-	Reason string `json:"reason"`
-	Level  int    `json:"level"`
-}
-
 // Resolve — тред, закрытый этапом тредов.
 type Resolve struct {
 	Meta
@@ -126,7 +117,6 @@ func (*FindingEvent) Kind() string { return "finding" }
 func (*Amend) Kind() string        { return "amend" }
 func (*Verdict) Kind() string      { return "verdict" }
 func (*Dupe) Kind() string         { return "dupe" }
-func (*Assessment) Kind() string   { return "assess" }
 func (*Resolve) Kind() string      { return "resolve" }
 func (*Summary) Kind() string      { return "summary" }
 func (*Stop) Kind() string         { return "stop" }
@@ -135,7 +125,7 @@ func (*Restart) Kind() string      { return "restart" }
 func (*StageFailed) Kind() string  { return "stage-failed" }
 
 func newEvent(kind string) Event {
-	for _, e := range []Event{&FindingEvent{}, &Amend{}, &Verdict{}, &Dupe{}, &Assessment{}, &Resolve{}, &Summary{}, &Stop{}, &StageFailed{}} {
+	for _, e := range []Event{&FindingEvent{}, &Amend{}, &Verdict{}, &Dupe{}, &Resolve{}, &Summary{}, &Stop{}, &Command{}, &Restart{}, &StageFailed{}} {
 		if e.Kind() == kind {
 			return e
 		}
@@ -238,8 +228,9 @@ func (j *Journal) RecordFailure(stage, key, reason string, rateLimit json.RawMes
 type State struct {
 	Findings     []*Finding
 	byID         map[int]*Finding
-	Assessment   *Assessment
-	Summaries    []*Summary // у каждого этапа своя, последняя запись побеждает
+	nextID       int
+	events       []Event
+	Summaries    []*Summary
 	Stopped      []*Stop
 	Commands     []*Command
 	Resolved     []*Resolve
@@ -247,19 +238,48 @@ type State struct {
 	SkippedLines int
 }
 
-func stateFrom(events []Event, broken int) *State {
-	s := &State{byID: map[int]*Finding{}, SkippedLines: broken}
-	for _, e := range events {
+func buildState(events []Event, broken int, allow func(stage string) bool) *State {
+	lastRestart := map[string]int{}
+	for i, e := range events {
+		if _, ok := e.(*Restart); ok {
+			lastRestart[e.Header().Stage] = i
+		}
+	}
+	s := &State{byID: map[int]*Finding{}, events: events, SkippedLines: broken}
+	for i, e := range events {
+		if _, ok := e.(*Restart); ok {
+			continue
+		}
+		stage := e.Header().Stage
+		superseded := false
+		if idx, ok := lastRestart[stage]; ok && i < idx {
+			superseded = true
+		}
+		if superseded || (allow != nil && !allow(stage)) {
+			// Прерванная попытка или скрытый этап не попадают в состояние, но занимают номера находок.
+			if _, ok := e.(*FindingEvent); ok {
+				s.nextID++
+			}
+			continue
+		}
 		s.Apply(e)
 	}
 	return s
 }
 
+func stateFrom(events []Event, broken int) *State {
+	return buildState(events, broken, nil)
+}
+
 // Apply — единственное место, где событие меняет состояние.
 func (s *State) Apply(event Event) {
+	if s.byID == nil {
+		s.byID = map[int]*Finding{}
+	}
 	switch e := event.(type) {
 	case *FindingEvent:
-		f := &Finding{FindingEvent: *e, ID: len(s.Findings) + 1}
+		s.nextID++
+		f := &Finding{FindingEvent: *e, ID: s.nextID}
 		if f.Related == nil {
 			f.Related = []Related{}
 		}
@@ -280,8 +300,6 @@ func (s *State) Apply(event Event) {
 			return
 		}
 		f.DuplicateOf, f.DuplicateReason = e.Of, e.Reason
-	case *Assessment:
-		s.Assessment = e
 	case *Resolve:
 		for _, r := range s.Resolved {
 			if r.ID == e.ID {
@@ -290,15 +308,11 @@ func (s *State) Apply(event Event) {
 		}
 		s.Resolved = append(s.Resolved, e)
 	case *Summary:
-		for i := range s.Summaries {
-			if s.Summaries[i].Stage == e.Stage {
-				s.Summaries[i] = e
-				return
-			}
-		}
 		s.Summaries = append(s.Summaries, e)
 	case *Stop:
 		s.Stopped = append(s.Stopped, e)
+	case *Command:
+		s.Commands = append(s.Commands, e)
 	case *StageFailed:
 		s.Failures = append(s.Failures, e)
 	}
@@ -327,21 +341,13 @@ func (s *State) Kept() []*Finding {
 func (s *State) FindingByID(id int) *Finding { return s.byID[id] }
 
 // Only — состояние с записями названных этапов; номера находок прежние.
-func (s *State) Only(stages ...string) *State { return &State{} }
-
-// HideStages — состояние без находок этих этапов; номера остальных находок не меняются.
-func (s *State) HideStages(stages []string) *State {
-	var kept []*Finding
-	s.byID = map[int]*Finding{}
-	for _, f := range s.Findings {
-		if slices.Contains(stages, f.Stage) {
-			continue
-		}
-		kept = append(kept, f)
-		s.byID[f.ID] = f
+func (s *State) Only(stages ...string) *State {
+	if s == nil {
+		return &State{byID: map[int]*Finding{}}
 	}
-	s.Findings = kept
-	return s
+	return buildState(s.events, s.SkippedLines, func(stage string) bool {
+		return slices.Contains(stages, stage)
+	})
 }
 
 // stageOrder — порядок имён этапов при равном времени записи: пунктуация раньше букв.
@@ -358,17 +364,6 @@ func foldEvents(events []Event, broken int) *State {
 		return stageOrder(events[i]) < stageOrder(events[j])
 	})
 	return stateFrom(events, broken)
-}
-
-// FoldJournals — свёртка журналов этапов.
-func FoldJournals(journals []*Journal) *State {
-	var events []Event
-	broken := 0
-	for _, j := range journals {
-		e, b := readEvents(j.file)
-		events, broken = append(events, e...), broken+b
-	}
-	return foldEvents(events, broken)
 }
 
 func readDirEvents(dir string) ([]Event, int) {

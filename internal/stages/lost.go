@@ -15,7 +15,7 @@ var (
 
 // lostWrites — вызовы записи харнесса в потоке этапа, не дошедшие до журнала. Отказ
 // харнесса агент чинит повтором; отказ в запуске команды теряет запись.
-func lostWrites(events []*agent.Event) int {
+func lostWrites(events []*agent.Event, writeCommands []string) int {
 	writes := map[string]bool{}
 	lost := 0
 	for _, e := range events {
@@ -25,7 +25,7 @@ func lostWrites(events []*agent.Event) int {
 					continue
 				}
 				for _, m := range harnessCall.FindAllStringSubmatch(b.Call.Command, -1) {
-					if slices.Contains(harness.WriteCommands, m[1]) {
+					if slices.Contains(writeCommands, m[1]) {
 						writes[b.Call.ID] = true
 					}
 				}

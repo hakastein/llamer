@@ -38,7 +38,7 @@ func Open(root string, startedAt time.Time) (*Run, error) {
 	if err := os.MkdirAll(base, 0o777); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(base, ".gitignore"), []byte("*\n"), 0o666); err != nil {
+	if err := os.WriteFile(filepath.Join(base, ".gitignore"), []byte("/*\n!/workflows/\n!/skills/\n"), 0o666); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(base, stamp)
