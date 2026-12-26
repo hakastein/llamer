@@ -246,7 +246,6 @@ func TestScriptErrorAtRun(t *testing.T) {
 		"stage declared":              `new Stage("late");`,
 		"stage changed":               `logic.setLevel(2);`,
 		"file mask":                   `review.diff.touches("src/[");`,
-		"data not passed":             `await review.run(tests, (launch) => launch.addData(issue));`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -257,6 +256,14 @@ func TestScriptErrorAtRun(t *testing.T) {
 			assert.ErrorContains(t, err, at(2))
 		})
 	}
+}
+
+func TestSetupErrorStartsNoStage(t *testing.T) {
+	t.Parallel()
+	e := &executor{}
+	_, err := run(t, e, `await review.runAll([logic, tests.with((launch) => launch.addData(issue))]);`)
+	assert.ErrorContains(t, err, at(1))
+	assert.Empty(t, e.names())
 }
 
 func TestReviewWithoutPublishFails(t *testing.T) {
@@ -393,6 +400,7 @@ func TestLaunchCarriesOnlyWhatScriptPassed(t *testing.T) {
 	base := git("rev-parse", "HEAD")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n\n// заметка\nvar A = 1\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a_test.go"), []byte("package a\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b_test.go"), []byte("package b\n"), 0o600))
 	git("add", "-A")
 	git("commit", "-q", "-m", "head")
 	diff, err := materials.OverRange(t.Context(), base, []string{base, git("rev-parse", "HEAD")}, dir)
@@ -406,9 +414,9 @@ func TestLaunchCarriesOnlyWhatScriptPassed(t *testing.T) {
 			logic.with((launch) => launch.addDiff(diff).addThreads(review.threads()).addInstruction("Файлов: " + diff.files.length)),
 			tests.with((launch) => { if (review.has(issue)) launch.addData(issue); }),
 		], (launch) => launch.addDiff(diff));
-		await review.run(skeptic, (launch) => launch.addDiff(diff.only("**/*_test.go")).addDiff(diff.comments()).addThreads(open));
+		await review.run(skeptic, (launch) => launch.addDiff(diff.only("**/*_test.go")).addDiff(diff.comments()).addDiff(diff.only("**")).addThreads(open));
 		await review.run(spare);
-		review.comment([diff.touches("**/*_test.go"), diff.changedLines, diff.comments().files.map((f) => f.path)].join(" "));
+		review.comment([diff.touches("**/*_test.go"), diff.changedLines, diff.repeatedShare.toFixed(2), diff.comments().files.map((f) => f.path)].join(" "));
 		review.publish([]);`, func(in *workflow.Input) {
 		in.Materials = &materials.Materials{Diff: diff, Cwd: dir, Threads: []materials.Thread{{ID: "t1"}, {ID: "t2", Resolved: true}}}
 		in.Data = map[string]string{"issue": "Сделать A."}
@@ -418,7 +426,7 @@ func TestLaunchCarriesOnlyWhatScriptPassed(t *testing.T) {
 	logic := e.launch(t, "logic")
 	assert.Equal(t, []workflow.DiffPart{{Whole: true}}, logic.Diffs)
 	assert.True(t, logic.Threads.Whole)
-	assert.Equal(t, []string{"Файлов: 2"}, logic.Instructions)
+	assert.Equal(t, []string{"Файлов: 3"}, logic.Instructions)
 	assert.Empty(t, logic.Data)
 
 	tests := e.launch(t, "tests")
@@ -427,8 +435,10 @@ func TestLaunchCarriesOnlyWhatScriptPassed(t *testing.T) {
 	assert.Empty(t, tests.Threads.List)
 
 	skeptic := e.launch(t, "skeptic")
-	require.Len(t, skeptic.Diffs, 2)
-	assert.False(t, skeptic.Diffs[0].Whole)
+	require.Len(t, skeptic.Diffs, 3)
+	for _, part := range skeptic.Diffs {
+		assert.False(t, part.Whole)
+	}
 	assert.Contains(t, skeptic.Diffs[0].Text, "a_test.go")
 	assert.NotContains(t, skeptic.Diffs[0].Text, "var A = 1")
 	assert.Contains(t, skeptic.Diffs[1].Text, "заметка")
@@ -439,7 +449,7 @@ func TestLaunchCarriesOnlyWhatScriptPassed(t *testing.T) {
 	spare := e.launch(t, "spare")
 	assert.Empty(t, spare.Diffs)
 	assert.Empty(t, spare.Findings)
-	assert.Equal(t, []workflow.Comment{{Text: "true 5 a.go"}}, out.Comments)
+	assert.Equal(t, []workflow.Comment{{Text: "true 6 0.67 a.go"}}, out.Comments)
 }
 
 func TestScriptReadsDiffFiles(t *testing.T) {

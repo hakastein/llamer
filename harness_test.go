@@ -271,7 +271,9 @@ func TestHarnessVisibleRuns(t *testing.T) {
 	assert.Equal(t, "своя", logic.state().FindingByID(2).Text)
 
 	skeptic := stage(t, []string{"list"}, stageOpts{name: "skeptic", journalDir: logic.journalDir, visible: []string{"logic"}})
-	assert.Len(t, strings.Split(strings.TrimSpace(skeptic.call("list").stdout), "\n"), 1)
+	listed := skeptic.call("list").stdout
+	assert.Contains(t, listed, "текст")
+	assert.NotContains(t, listed, "своя")
 }
 
 type diffRepo struct {

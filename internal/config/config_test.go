@@ -49,9 +49,14 @@ func TestReadProfile(t *testing.T) {
 
 func TestReadRoute(t *testing.T) {
 	t.Parallel()
-	node, err := config.ReadRoute("pool", []byte(`{"type": "fallback", "candidates": ["a", "b"], "scope": "run"}`))
-	require.NoError(t, err)
-	assert.Equal(t, router.Node{Name: "pool", Type: router.Fallback, Candidates: []string{"a", "b"}, Scope: router.ScopeRun}, node)
+	for raw, want := range map[string]router.Node{
+		`{"type": "fallback", "candidates": ["a", "b"], "scope": "run"}`:  {Name: "pool", Type: router.Fallback, Candidates: []string{"a", "b"}, Scope: router.ScopeRun},
+		`{"type": "balance", "candidates": ["b", "a"], "scope": "stage"}`: {Name: "pool", Type: router.Balance, Candidates: []string{"b", "a"}, Scope: router.ScopeStage},
+	} {
+		node, err := config.ReadRoute("pool", []byte(raw))
+		require.NoError(t, err)
+		assert.Equal(t, want, node)
+	}
 }
 
 func TestInvalidProfileAndRoute(t *testing.T) {
@@ -161,6 +166,16 @@ func TestLoad(t *testing.T) {
 	assert.NotEmpty(t, cfg.Levels["a"])
 }
 
+func TestLevelStartsAtOne(t *testing.T) {
+	t.Parallel()
+	const project = `{"version": 4, "driver": "main", "drivers": {"main": {"type": "claude"}}}`
+	_, _, err := load(t, project, `{"level": 1}`)
+	require.NoError(t, err)
+	_, _, err = load(t, project, `{"level": 0}`)
+	var invalid *config.Error
+	assert.ErrorAs(t, err, &invalid)
+}
+
 func TestLoadErrors(t *testing.T) {
 	t.Parallel()
 	const valid = `{"version": 4, "driver": "main", "drivers": {"main": {"type": "claude"}}}`
@@ -171,7 +186,6 @@ func TestLoadErrors(t *testing.T) {
 		"version 3":       {`{"version": 3, "driver": "main", "stages": {}}`, "", []string{"docs/migration-v4.md"}},
 		"local version 3": {valid, `{"version": 3}`, []string{"docs/migration-v4.md", config.File, config.LocalFile}},
 		"removed key":     {`{"version": 4, "driver": "main", "drivers": {"main": {"type": "claude"}}, "stages": {}}`, "", []string{"stages"}},
-		"level":           {valid, `{"level": 0}`, []string{"level"}},
 		"default driver":  {valid, `{"driver": "absent"}`, []string{"absent"}},
 		"route candidate": {valid, `{"drivers": {"pool": {"type": "fallback", "candidates": ["absent"]}}}`, []string{"absent"}},
 	} {

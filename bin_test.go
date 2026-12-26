@@ -69,8 +69,10 @@ func TestDataArguments(t *testing.T) {
 		assert.Contains(t, r.stderr, c.stderr, name)
 	}
 
-	r := runLlamer(t, root, []string{"--base", "HEAD", "--head", "index", "--data", "issue=task.md"}, nil)
-	assert.Equal(t, 0, r.status, r.stderr)
+	r := runLlamer(t, root, append(slices.Clone(worktreeArgs), "--data", "issue=task.md"), nil)
+	path, _ := r.answer["artifacts"].(string)
+	require.NotEmpty(t, path, r.stderr)
+	assert.Contains(t, readFile(t, filepath.Join(path, "logic.prompt.md")), "Текст задачи.")
 }
 
 func TestMissingScript(t *testing.T) {
