@@ -28,6 +28,26 @@ type Brief struct {
 	Commands        []string           `json:"commands"`
 	Scale           int                `json:"scale"`
 	Threads         []materials.Thread `json:"threads,omitempty"`
+	// Visible — запуски, чьи находки видит этап; свои он видит всегда.
+	Visible  []string          `json:"visible"`
+	Declared []DeclaredCommand `json:"declared,omitempty"`
+}
+
+// DeclaredCommand — команда, которую объявил скрипт процесса. Все её поля обязательны.
+type DeclaredCommand struct {
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Options     []DeclaredOption `json:"options"`
+}
+
+// DeclaredOption — поле объявленной команды. Type — choice, integer или text.
+type DeclaredOption struct {
+	Name    string   `json:"name"`
+	Type    string   `json:"type"`
+	Choices []string `json:"choices,omitempty"`
+	Min     int      `json:"min,omitempty"`
+	Max     int      `json:"max,omitempty"`
+	Hint    string   `json:"hint"`
 }
 
 func readBrief(path string) (*Brief, error) {

@@ -250,6 +250,9 @@ func must(err error) {
 }
 
 func (d *ReportDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
+	if r.Outcome != nil {
+		return nil, nil
+	}
 	findings, assessment := r.Findings(), r.Assessment()
 	shortfall := r.Shortfall(nil)
 	parts := []string{d.title(), "База `" + git.Short(r.BaseSha()) + "`, голова `" + git.Short(d.Request.HeadSha()) + "`. Артефакты запуска: " + d.Artifacts.Path}
@@ -437,6 +440,9 @@ func (d *GitlabDelivery) postFinding(f *domain.Finding, r *Review) bool {
 }
 
 func (d *GitlabDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
+	if r.Outcome != nil {
+		return nil, nil
+	}
 	if note := r.RiskNote(); note != "" {
 		d.attempt("заметку о рисках опубликовать не удалось", func() error {
 			if err := d.MR.PostNote(AssessmentMarker + "\n" + note); err != nil {

@@ -46,38 +46,51 @@ func TestVersion(t *testing.T) {
 	assert.Empty(t, r.stderr)
 }
 
-func TestMissingTaskFile(t *testing.T) {
+func TestDataArguments(t *testing.T) {
 	t.Parallel()
 	root := makeRepo(t, baseConfig())
-	r := runLlamer(t, root, append(slices.Clone(worktreeArgs), "--task", "нет.md"), nil)
-	assert.Equal(t, 1, r.status)
-	assert.Empty(t, r.stdout)
+	writeFile(t, root, "task.md", "Текст задачи.")
+	for name, c := range map[string]struct {
+		data   []string
+		stderr string
+	}{
+		"undeclared name": {data: []string{"isue=task.md"}, stderr: "issue"},
+		"repeated name":   {data: []string{"issue=task.md", "issue=task.md"}, stderr: "issue"},
+		"missing file":    {data: []string{"issue=нет.md"}, stderr: "нет.md"},
+		"no file":         {data: []string{"issue"}, stderr: "issue"},
+	} {
+		args := []string{"--base", "HEAD", "--head", "index"}
+		for _, value := range c.data {
+			args = append(args, "--data", value)
+		}
+		r := runLlamer(t, root, args, nil)
+		assert.Equal(t, 1, r.status, name)
+		assert.Empty(t, r.stdout, name)
+		assert.Contains(t, r.stderr, c.stderr, name)
+	}
+
+	r := runLlamer(t, root, []string{"--base", "HEAD", "--head", "index", "--data", "issue=task.md"}, nil)
+	assert.Equal(t, 0, r.status, r.stderr)
 }
 
-func TestPreflightMissingSkill(t *testing.T) {
+func TestMissingScript(t *testing.T) {
 	t.Parallel()
-	cfg := baseConfig()
-	cfg["stages"].(obj)["extra"] = obj{"skills": obj{"always": []string{"missing-skill"}}, "task": "Что-то ещё.", "driver": "claude"}
-	root := makeRepo(t, cfg)
+	root := makeRepo(t, baseConfig())
+	require.NoError(t, os.RemoveAll(filepath.Join(root, ".llamer")))
 
-	preflight := runLlamer(t, root, append(slices.Clone(worktreeArgs), "--preflight"), nil)
-	assert.Equal(t, 1, preflight.status)
-	assert.Equal(t, false, preflight.answer["ok"])
-	assert.Equal(t, []string{"skills"}, gapIDs(preflight))
-
-	refused := runLlamer(t, root, worktreeArgs, nil)
-	assert.Equal(t, 1, refused.status)
+	r := runLlamer(t, root, worktreeArgs, nil)
+	assert.Equal(t, 1, r.status)
+	assert.Empty(t, r.stdout)
+	assert.Contains(t, r.stderr, filepath.Join(root, ".llamer/workflows/review.js"))
 	_, err := os.Stat(filepath.Join(root, ".llamer"))
 	assert.ErrorIs(t, err, os.ErrNotExist, "до проверки окружения артефактов нет")
 }
 
-func TestPreflightMinimalConfig(t *testing.T) {
+func TestPreflightOutput(t *testing.T) {
 	t.Parallel()
-	root := makeRepo(t, obj{"version": 3, "driver": "main", "drivers": obj{"main": obj{"type": "claude"}}})
-
-	preflight := runLlamer(t, root, append(slices.Clone(worktreeArgs), "--preflight"), nil)
+	preflight := runLlamer(t, makeRepo(t, baseConfig()), append(slices.Clone(worktreeArgs), "--preflight"), nil)
 	assert.Equal(t, 0, preflight.status, preflight.stderr)
-	assert.Equal(t, "version: 3\nok: true\ngaps: []\n", preflight.stdout)
+	assert.Equal(t, "version: 4\nok: true\ngaps: []\nnotices: []\n", preflight.stdout)
 }
 
 func TestEmptyIndexNothingToReview(t *testing.T) {

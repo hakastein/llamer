@@ -224,6 +224,12 @@ func (d *Diff) OldPathOf(file string) string {
 	return file
 }
 
+// Status — что стало с файлом: added, modified, deleted или renamed.
+func (d *Diff) Status(file string) string { return "" }
+
+// Only — дифф файлов, подходящих под маски.
+func (d *Diff) Only(masks ...string) *Diff { return &Diff{Added: newSide(), Removed: newSide()} }
+
 func (d *Diff) IsEmpty() bool { return len(d.Files) == 0 }
 
 func (d *Diff) ChangedLineCount() int {

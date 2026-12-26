@@ -88,23 +88,12 @@ type obj = map[string]any
 var worktreeArgs = []string{"--exclude", "main", "--head", "worktree"}
 
 var resultKeys = []string{
-	"version", "input", "head", "ok", "base", "assessment", "findings", "summaries",
+	"version", "input", "head", "ok", "base", "findings", "comments",
 	"resolvedThreads", "gaps", "notices", "cost", "limits", "stages", "report", "result", "artifacts",
 }
 
 func baseConfig() obj {
-	return obj{
-		"version":    3,
-		"driver":     "claude",
-		"drivers":    obj{"claude": obj{"type": "claude"}},
-		"skillPaths": []string{"skills"},
-		"allow":      []string{"rg"},
-		"stages": obj{
-			"logic":   obj{"skills": obj{"always": []string{"reviewing"}, "onDemand": []string{"backend"}}, "allow": []string{"git log"}},
-			"skeptic": obj{"skills": obj{"always": []string{"refuting"}}},
-			"docs":    obj{"task": "Документация.", "paths": []string{"docs/**"}},
-		},
-	}
+	return obj{"version": 4, "level": 3, "driver": "claude", "drivers": obj{"claude": obj{"type": "claude"}}}
 }
 
 func withKeys(c obj, kv ...any) obj {
@@ -123,9 +112,14 @@ func makeRepo(t *testing.T, cfg obj) string {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	require.NoError(t, err)
 	writeFile(t, root, ".llamer.json", string(data))
-	writeFile(t, root, "skills/reviewing/SKILL.md", "---\nname: reviewing\n---\nМетод разбора.\n")
-	writeFile(t, root, "skills/refuting/SKILL.md", "---\nname: refuting\n---\nМетод скептика.\n")
-	writeFile(t, root, "skills/backend/SKILL.md", "---\nname: backend\ndescription: \"Use when the request touches PHP\"\n---\nСоглашения бэкенда.\n")
+	writeFile(t, root, ".llamer/workflows/review.js", `const { Stage, Data } = require("llamer");
+const issue = new Data("issue", "The task the code was written for");
+const logic = new Stage("logic").addInstruction("Review the change.");
+exports.review = async (review) => {
+  await review.run(logic, (launch) => launch.addDiff(review.diff));
+  review.publish(review.findings());
+};
+`)
 	writeFile(t, root, "src/Order.php", "<?php\n\nfunction total() {\n    return 1;\n}\n")
 	runGit(t, root, "add", "-A")
 	runGit(t, root, "commit", "-q", "-m", "init")

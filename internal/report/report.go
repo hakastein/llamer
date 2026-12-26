@@ -10,6 +10,7 @@ import (
 	"github.com/hakastein/llamer/internal/git"
 	"github.com/hakastein/llamer/internal/gitlab"
 	"github.com/hakastein/llamer/internal/materials"
+	"github.com/hakastein/llamer/internal/workflow"
 	"github.com/hakastein/smith/cost"
 )
 
@@ -214,6 +215,7 @@ func CollectDropped(findings []*domain.Finding) []string {
 }
 
 type Review struct {
+	Outcome   *workflow.Outcome
 	Journal   *domain.State
 	Materials *materials.Materials
 	Stages    []*cost.Stage

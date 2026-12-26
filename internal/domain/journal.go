@@ -102,6 +102,16 @@ type Stop struct {
 	Reason string `json:"reason"`
 }
 
+// Command — вызов команды, объявленной скриптом: значения полей по именам в camelCase.
+type Command struct {
+	Meta
+	Command string         `json:"command"`
+	Values  map[string]any `json:"values"`
+}
+
+// Restart — новая попытка этапа: его прежние записи не действуют, номера находок остаются за ними.
+type Restart struct{ Meta }
+
 // StageFailed — срыв этапа. Отличает сорванный этап от этапа без находок:
 // процесс мог завершиться до первой записи в журнал.
 // RateLimit — сведения о лимитах из потока драйвера как есть.
@@ -120,6 +130,8 @@ func (*Assessment) Kind() string   { return "assess" }
 func (*Resolve) Kind() string      { return "resolve" }
 func (*Summary) Kind() string      { return "summary" }
 func (*Stop) Kind() string         { return "stop" }
+func (*Command) Kind() string      { return "command" }
+func (*Restart) Kind() string      { return "restart" }
 func (*StageFailed) Kind() string  { return "stage-failed" }
 
 func newEvent(kind string) Event {
@@ -229,6 +241,7 @@ type State struct {
 	Assessment   *Assessment
 	Summaries    []*Summary // у каждого этапа своя, последняя запись побеждает
 	Stopped      []*Stop
+	Commands     []*Command
 	Resolved     []*Resolve
 	Failures     []*StageFailed
 	SkippedLines int

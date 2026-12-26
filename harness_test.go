@@ -2,7 +2,6 @@ package main_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,7 +17,6 @@ import (
 	"github.com/hakastein/llamer/internal/materials"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	gl "gitlab.com/gitlab-org/api/client-go"
 )
 
 const taskDiff = "diff --git a/src/A.php b/src/A.php\n--- a/src/A.php\n+++ b/src/A.php\n@@ -2,1 +2,2 @@\n-old\n+new\n+newer\n"
@@ -48,9 +46,8 @@ func callHarness(t *testing.T, dir, brief string, args ...string) called {
 type stageOpts struct {
 	name, journalDir string
 	threads          []obj
-	relatedRequired  *bool
-	siblings         []string
-	scale            int
+	visible          []string
+	declared         []obj
 }
 
 type harnessStage struct {
@@ -73,19 +70,8 @@ func stage(t *testing.T, commands []string, o stageOpts) *harnessStage {
 	writeFile(t, dir, "task.diff", taskDiff)
 	b := obj{
 		"stage": o.name, "name": o.name, "journalDir": o.journalDir, "baseSha": strings.Repeat("a", 40),
-		"diffPath": filepath.Join(dir, "task.diff"), "commands": commands, "threads": o.threads, "siblings": o.siblings,
-	}
-	if b["threads"] == nil {
-		b["threads"] = []obj{}
-	}
-	if b["siblings"] == nil {
-		b["siblings"] = []string{}
-	}
-	if o.relatedRequired != nil {
-		b["relatedRequired"] = *o.relatedRequired
-	}
-	if o.scale != 0 {
-		b["scale"] = o.scale
+		"diffPath": filepath.Join(dir, "task.diff"), "commands": commands, "threads": o.threads,
+		"visible": o.visible, "declared": o.declared,
 	}
 	data, err := json.Marshal(b)
 	require.NoError(t, err)
@@ -107,19 +93,47 @@ func findingArgs(line string) []string {
 		"--text", "текст", "--severity", "major", "--severity-reason", "вес", "--related", "src/A.php:" + line}
 }
 
-func TestHarnessAssessScale(t *testing.T) {
+func TestHarnessDeclaredCommand(t *testing.T) {
 	t.Parallel()
-	s := stage(t, []string{"assess", "stop"}, stageOpts{name: "assess", scale: 6})
-	verdict := func(level string) called {
-		return s.call("assess", "--nature", "behavioral", "--risk", "high", "--level", level, "--reason", "r")
+	s := stage(t, []string{"assess", "batch"}, stageOpts{declared: []obj{{
+		"name": "assess", "description": "record the verdict on the request",
+		"options": []obj{
+			{"name": "risk", "type": "choice", "choices": []string{"low", "high"}, "hint": "how risky the change is"},
+			{"name": "level", "type": "integer", "min": 1, "max": 5, "hint": "how deep the review goes"},
+			{"name": "risk-reason", "type": "text", "hint": "what justifies the risk"},
+		},
+	}}})
+
+	help := s.call("--help").stdout
+	for _, want := range []string{"assess", "record the verdict", "--risk", "how deep the review goes", "--risk-reason"} {
+		assert.Contains(t, help, want)
 	}
 
-	assert.Equal(t, 0, s.call("assess", "--help").status)
-	assert.Equal(t, 1, verdict("7").status)
-	assert.Nil(t, s.state().Assessment)
-	assert.Equal(t, 0, verdict("6").status)
-	require.NotNil(t, s.state().Assessment)
-	assert.Equal(t, 6, s.state().Assessment.Level)
+	for _, refused := range []struct{ risk, level, reason string }{
+		{"medium", "4", "r"}, {"high", "6", "r"}, {"high", "deep", "r"}, {"high", "4", ""},
+	} {
+		c := s.call("assess", "--risk", refused.risk, "--level", refused.level, "--risk-reason", refused.reason)
+		assert.Equal(t, 1, c.status, "%v", refused)
+		assert.NotEmpty(t, c.stderr)
+	}
+	assert.Empty(t, s.state().Commands)
+
+	valid := s.call("assess", "--risk", "high", "--level", "4", "--risk-reason", "меняет оплату")
+	assert.Equal(t, 0, valid.status, valid.stderr)
+	events, err := json.Marshal([]obj{
+		{"type": "assess", "risk": "low", "level": 9, "riskReason": "вне шкалы"},
+		{"type": "assess", "risk": "low", "level": 2, "riskReason": "только текст"},
+	})
+	require.NoError(t, err)
+	batch := s.call("batch", "--json", string(events))
+	assert.Equal(t, 0, batch.status, batch.stderr)
+
+	recorded := s.state().Commands
+	require.Len(t, recorded, 2)
+	assert.Equal(t, "assess", recorded[0].Command)
+	assert.Equal(t, "logic", recorded[0].Stage)
+	assert.Equal(t, map[string]any{"risk": "high", "level": 4.0, "riskReason": "меняет оплату"}, recorded[0].Values)
+	assert.Equal(t, map[string]any{"risk": "low", "level": 2.0, "riskReason": "только текст"}, recorded[1].Values)
 }
 
 func TestHarnessFindingOnChangedLine(t *testing.T) {
@@ -128,6 +142,8 @@ func TestHarnessFindingOnChangedLine(t *testing.T) {
 
 	assert.Equal(t, 0, s.call(findingArgs("3")...).status)
 	assert.Equal(t, 1, s.call(findingArgs("1")...).status)
+	withoutRelated := findingArgs("2")[:len(findingArgs("2"))-2]
+	assert.Equal(t, 1, s.call(withoutRelated...).status)
 
 	findings := s.state().Findings
 	require.Len(t, findings, 1)
@@ -184,15 +200,6 @@ func TestHarnessUsageAndHelp(t *testing.T) {
 	assert.NotEmpty(t, cmdHelp.stdout)
 }
 
-func TestHarnessRelatedOptionalForComments(t *testing.T) {
-	t.Parallel()
-	bare := findingArgs("3")[:len(findingArgs("3"))-2]
-	no := false
-
-	assert.Equal(t, 1, stage(t, []string{"finding"}, stageOpts{}).call(bare...).status)
-	assert.Equal(t, 0, stage(t, []string{"finding"}, stageOpts{relatedRequired: &no}).call(bare...).status)
-}
-
 func TestHarnessBatchCoercesJSON(t *testing.T) {
 	t.Parallel()
 	s := stage(t, []string{"batch", "finding"}, stageOpts{})
@@ -211,7 +218,7 @@ func TestHarnessBatchCoercesJSON(t *testing.T) {
 func TestHarnessDupeAfterClockStepBack(t *testing.T) {
 	t.Parallel()
 	// Находки записаны, пока часы спешили на минуту: их `at` — в будущем.
-	s := stage(t, []string{"dupe", "list"}, stageOpts{name: "dedupe"})
+	s := stage(t, []string{"dupe", "list"}, stageOpts{name: "dedupe", visible: []string{"logic"}})
 	found, err := json.Marshal(obj{
 		"type": "finding", "file": "src/A.php", "line": 2, "lineEnd": 2, "text": "t", "severity": "major",
 		"at": time.Now().Add(time.Minute).UnixMilli(), "stage": "logic",
@@ -237,7 +244,9 @@ func TestHarnessResolvedThreadKeepsFoldOrder(t *testing.T) {
 	})
 	require.Equal(t, 0, threads.call("resolve", "--id", "t1", "--reason", "снято").status)
 
-	dedupe := stage(t, []string{"dupe"}, stageOpts{name: "service.dedupe", journalDir: tests.journalDir})
+	dedupe := stage(t, []string{"dupe"}, stageOpts{
+		name: "service.dedupe", journalDir: tests.journalDir, visible: []string{"tests"},
+	})
 	require.Equal(t, 0, dedupe.call("dupe", "--id", "2", "--of", "1", "--reason", "то же").status)
 
 	st := tests.state()
@@ -248,40 +257,25 @@ func TestHarnessResolvedThreadKeepsFoldOrder(t *testing.T) {
 	assert.Equal(t, "src/Order.php:4", st.Resolved[0].Place)
 }
 
-func TestHarnessSiblingInstancesHidden(t *testing.T) {
+func TestHarnessVisibleRuns(t *testing.T) {
 	t.Parallel()
-	claude := stage(t, []string{"finding", "list"}, stageOpts{name: "logic·claude", siblings: []string{"logic·codex"}})
-	require.Equal(t, 0, claude.call(findingArgs("3")...).status)
+	logic := stage(t, []string{"finding"}, stageOpts{})
+	require.Equal(t, 0, logic.call(findingArgs("3")...).status)
 
-	codex := stage(t, []string{"finding", "amend", "list"}, stageOpts{
-		name: "logic·codex", journalDir: claude.journalDir, siblings: []string{"logic·claude"},
-	})
-	assert.NotContains(t, codex.call("list").stdout, "src/A.php:3")
-	assert.Equal(t, 1, codex.call("amend", "--id", "1", "--text", "чужая").status)
+	quality := stage(t, []string{"finding", "amend", "list"}, stageOpts{name: "quality", journalDir: logic.journalDir})
+	assert.NotContains(t, quality.call("list").stdout, "src/A.php:3")
+	assert.Equal(t, 1, quality.call("amend", "--id", "1", "--text", "чужая").status)
 
-	require.Equal(t, 0, codex.call(findingArgs("3")...).status)
-	assert.Contains(t, codex.call("list").stdout, "2.")
-	assert.Equal(t, 0, codex.call("amend", "--id", "2", "--text", "своя").status)
-	assert.Equal(t, "своя", claude.state().FindingByID(2).Text)
+	require.Equal(t, 0, quality.call(findingArgs("3")...).status)
+	assert.Equal(t, 0, quality.call("amend", "--id", "2", "--text", "своя").status)
+	assert.Equal(t, "своя", logic.state().FindingByID(2).Text)
 
-	quality := stage(t, []string{"list"}, stageOpts{name: "quality", journalDir: claude.journalDir})
-	assert.Len(t, strings.Split(strings.TrimSpace(quality.call("list").stdout), "\n"), 2)
+	skeptic := stage(t, []string{"list"}, stageOpts{name: "skeptic", journalDir: logic.journalDir, visible: []string{"logic"}})
+	assert.Len(t, strings.Split(strings.TrimSpace(skeptic.call("list").stdout), "\n"), 1)
 }
 
 type diffRepo struct {
 	root, brief, base, head string
-}
-
-type rangeReq struct{ base, head string }
-
-func (r rangeReq) Kind() string                           { return "revisions" }
-func (r rangeReq) HeadSha() string                        { return r.head }
-func (r rangeReq) BaseSha() string                        { return r.base }
-func (r rangeReq) Excludes() []string                     { return nil }
-func (r rangeReq) ExplicitBase() string                   { return r.base }
-func (r rangeReq) Discussions() ([]*gl.Discussion, error) { return nil, nil }
-func (r rangeReq) RequestDiff(ctx context.Context, cwd string) (*materials.Diff, error) {
-	return materials.OverRange(ctx, r.base, []string{r.base, r.head}, cwd)
 }
 
 func numbers(from, to int) string {
@@ -328,21 +322,11 @@ func (d diffRepo) call(t *testing.T, args ...string) called {
 
 func (d diffRepo) pack(t *testing.T) string {
 	t.Helper()
-	ctx := context.Background()
-	req := rangeReq{base: d.base, head: d.head}
-	scope, err := materials.PlanReviewScope(ctx, req, d.root, false)
+	diff, err := materials.OverRange(t.Context(), d.base, []string{d.base, d.head}, d.root)
 	require.NoError(t, err)
-	m, err := materials.Gather(ctx, req, d.root, scope, "", func(name, text string) (string, error) {
-		p := filepath.Join(t.TempDir(), name+".diff")
-		return p, os.WriteFile(p, []byte(text), 0o600)
-	})
+	fitted, err := materials.WidestFittingDiff(t.Context(), diff, materials.PackLimit)
 	require.NoError(t, err)
-	shared := m.SharedPack()
-	start := strings.Index(shared, "<diff>\n")
-	end := strings.Index(shared, "\n</diff>")
-	require.GreaterOrEqual(t, start, 0)
-	require.Greater(t, end, start)
-	return shared[start+len("<diff>\n") : end]
+	return strings.TrimRight(fitted.Text, "\n")
 }
 
 func section(pack, file string) string {

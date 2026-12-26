@@ -17,6 +17,9 @@ const revisionMark = "llamer-rev"
 // StatusMarker открывает заметку-статус: по нему `--since-last` ищет метку прошлого ревью.
 const StatusMarker = "<!-- llamer-status -->"
 
+// CommentMarker открывает заметку скрипта: её текст не принимается за статус.
+const CommentMarker = "<!-- llamer-comment -->"
+
 // EscapeDollarsOutsideCode экранирует `$` вне кода: GitLab рендерит `$…$` как формулу KaTeX.
 // В спанах и блоках кода формул нет, и `\$` вывелся бы как есть.
 func EscapeDollarsOutsideCode(text string) string {

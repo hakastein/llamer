@@ -477,24 +477,41 @@ func TestHunkEndingWithBlankContext(t *testing.T) {
 	base := commit(t, dir, map[string]string{"zz.txt": "x\n\n"}, "base")
 	head := commit(t, dir, map[string]string{"zz.txt": "y\n\n"}, "edit")
 
-	req := &fakeRequest{
-		kind:         "revisions",
-		head:         head,
-		base:         base,
-		explicitBase: base,
-	}
-	scope, err := materials.PlanReviewScope(context.Background(), req, dir, false)
+	diff, err := materials.OverRange(t.Context(), base, []string{base, head}, dir)
 	require.NoError(t, err)
-	require.False(t, scope.NothingOwn)
+	text, err := diff.Text(t.Context(), 3)
+	require.NoError(t, err)
+	parsed, err := materials.FromText(text, base, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"zz.txt"}, parsed.Files)
+	assert.True(t, parsed.HasLine("zz.txt", 1, false))
+}
 
-	saved := map[string]string{}
-	m, err := materials.Gather(context.Background(), req, dir, scope, "", func(name, text string) (string, error) {
-		saved[name] = text
-		return filepath.Join(dir, name+".diff"), nil
-	})
+func TestDiffStatusAndOnly(t *testing.T) {
+	isolateGit(t)
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	base := commit(t, dir, map[string]string{"src/kept.go": "a\n", "src/gone.go": "b\n", "src/old_test.go": "line1\nline2\nline3\n"}, "base")
+	runGit(t, dir, "rm", "-q", "src/gone.go")
+	runGit(t, dir, "mv", "src/old_test.go", "src/new_test.go")
+	head := commit(t, dir, map[string]string{"src/kept.go": "aa\n", "src/fresh.go": "f\n", "src/new_test.go": "line1\nline2\nline3\nx\n"}, "head")
+	diff, err := materials.OverRange(t.Context(), base, []string{base, head}, dir)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"zz.txt"}, m.Diff.Files)
-	assert.True(t, m.TaskAnchors.HasLine("zz.txt", 1, false))
+
+	for file, want := range map[string]string{
+		"src/fresh.go": "added", "src/kept.go": "modified", "src/gone.go": "deleted", "src/new_test.go": "renamed",
+	} {
+		assert.Equal(t, want, diff.Status(file), file)
+	}
+
+	only := diff.Only("**/*_test.go")
+	assert.Equal(t, []string{"src/new_test.go"}, only.Files)
+	assert.Equal(t, 1, only.ChangedLineCount())
+	assert.Equal(t, "src/old_test.go", only.OldPathOf("src/new_test.go"))
+	text, err := only.Text(t.Context(), 3)
+	require.NoError(t, err)
+	assert.Contains(t, text, "rename from src/old_test.go")
+	assert.NotContains(t, text, "kept.go")
 }
 
 func TestMatchesAnyMask(t *testing.T) {

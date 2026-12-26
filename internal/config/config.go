@@ -142,6 +142,7 @@ type Config struct {
 	SkillPaths []string
 	Allow      []string
 	Driver     string // маршрут по умолчанию
+	Level      int    // уровень этапа без своего уровня; 0 — не задан
 	Graph      *router.Graph
 	// Prices — адрес http(s) или путь справочника цен LiteLLM.
 	Prices string
@@ -757,6 +758,29 @@ func stageOrder(data []byte) []string {
 	}
 	return keys
 }
+
+// Profile — профиль из `drivers`: узел графа и лестница уровней.
+type Profile struct {
+	Node   router.Node
+	Levels []Level
+}
+
+// ReadProfile читает профиль `drivers.<name>`; dir — каталог конфига.
+func ReadProfile(name string, raw []byte, factories router.Factories, env map[string]string, dir string) (*Profile, error) {
+	return &Profile{}, nil
+}
+
+// ReadRoute читает маршрут `drivers.<name>` типа fallback или balance.
+func ReadRoute(name string, raw []byte) (router.Node, error) { return router.Node{}, nil }
+
+// ExpandPath раскрывает `${VAR}` и `~`; относительный путь считается от dir.
+func ExpandPath(path string, env map[string]string, dir string) (string, error) { return "", nil }
+
+// ReadPrices — адрес или путь справочника цен из ключа `prices`; пустой source — адрес по умолчанию.
+func ReadPrices(source string, env map[string]string, dir string) (string, error) { return "", nil }
+
+// Overlay накладывает личный конфиг на конфиг проекта.
+func Overlay(project, local []byte) ([]byte, error) { return nil, nil }
 
 func readJSON(file string) ([]byte, error) {
 	data, err := os.ReadFile(file)
