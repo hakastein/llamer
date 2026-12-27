@@ -70,7 +70,7 @@ func TestLoadInvalidDeclaration(t *testing.T) {
 
 func TestLoadRefusedArgument(t *testing.T) {
 	t.Parallel()
-	for _, dir := range []string{"outside", "zero-level", "bad-timeout"} {
+	for _, dir := range []string{"outside", "outside-link", "zero-level", "bad-timeout"} {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
 			_, err := script.Load(t.Context(), filepath.Join("testdata/errors", dir))
