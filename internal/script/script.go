@@ -301,45 +301,53 @@ func (s *Script) Close() {
 	})
 }
 
-func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
-	w := s.Workflow
-	commandName := func(arg any) (string, error) {
-		if cmd, ok := arg.(*handle[*harness.DeclaredCommand]); ok {
-			return cmd.value.Name, nil
-		}
-		str, ok := arg.(string)
-		if !ok {
-			return "", errors.New("ожидается команда или строка \"review <имя>\"")
-		}
-		name, ok := strings.CutPrefix(str, harness.Name+" ")
-		if !ok || name == "" {
-			return "", fmt.Errorf("команда «%s» должна начинаться с «%s »", str, harness.Name)
-		}
-		return name, nil
+func object(members map[string]any) *cliche.Object {
+	keys := slices.Sorted(maps.Keys(members))
+	values := make([]any, len(keys))
+	for i, key := range keys {
+		values[i] = members[key]
 	}
+	return cliche.NewObject(keys, values)
+}
 
-	keys := []string{
-		"wait", "fail",
-		"command", "addOption", "data", "stage",
-		"addInstruction", "addSkill", "allow", "requireCommand",
-		"useProjectInstructions", "setDriver", "setLevel", "setTimeout", "setOptional",
-		"file", "skill", "choice", "integer", "text",
-		"newLaunch", "launchAddDiff", "launchAddThreads", "launchAddFindings",
-		"launchAddData", "launchAddInstruction", "launchSetLevel",
-	}
-	vals := []any{
-		cliche.Func(func(context.Context, ...any) (any, error) {
+func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
+	members := map[string]any{
+		"wait": cliche.Func(func(context.Context, ...any) (any, error) {
 			onLoaded()
 			return s.gate, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"fail": placed(func(_ context.Context, args ...any) (any, error) {
 			msg, err := asString(args, 0, "сообщение")
 			if err != nil {
 				return nil, err
 			}
 			return nil, errors.New(msg)
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+	}
+	maps.Copy(members, declarationFuncs(s.Workflow))
+	maps.Copy(members, valueFuncs(absDir))
+	maps.Copy(members, launchFuncs())
+	return object(members)
+}
+
+func commandName(arg any) (string, error) {
+	if cmd, ok := arg.(*handle[*harness.DeclaredCommand]); ok {
+		return cmd.value.Name, nil
+	}
+	str, ok := arg.(string)
+	if !ok {
+		return "", errors.New("ожидается команда или строка \"review <имя>\"")
+	}
+	name, ok := strings.CutPrefix(str, harness.Name+" ")
+	if !ok || name == "" {
+		return "", fmt.Errorf("команда «%s» должна начинаться с «%s »", str, harness.Name)
+	}
+	return name, nil
+}
+
+func declarationFuncs(w *workflow.Workflow) map[string]any {
+	return map[string]any{
+		"command": placed(func(_ context.Context, args ...any) (any, error) {
 			name, err := asString(args, 0, "имя команды")
 			if err != nil {
 				return nil, err
@@ -355,7 +363,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return &handle[*harness.DeclaredCommand]{value: cmd}, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"addOption": placed(func(_ context.Context, args ...any) (any, error) {
 			cmd, err := asHandle[*harness.DeclaredCommand](args, 0, "Command")
 			if err != nil {
 				return nil, err
@@ -382,7 +390,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			})
 			return nil, w.Validate()
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"data": placed(func(_ context.Context, args ...any) (any, error) {
 			name, err := asString(args, 0, "имя данных")
 			if err != nil {
 				return nil, err
@@ -398,7 +406,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return &handle[*workflow.Datum]{value: d}, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"stage": placed(func(_ context.Context, args ...any) (any, error) {
 			name, err := asString(args, 0, "имя этапа")
 			if err != nil {
 				return nil, err
@@ -410,7 +418,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return &handle[*workflow.Stage]{value: st}, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"addInstruction": placed(func(_ context.Context, args ...any) (any, error) {
 			st, err := asHandle[*workflow.Stage](args, 0, "Stage")
 			if err != nil {
 				return nil, err
@@ -428,7 +436,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return nil, w.Validate()
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"addSkill": placed(func(_ context.Context, args ...any) (any, error) {
 			st, err := asHandle[*workflow.Stage](args, 0, "Stage")
 			if err != nil {
 				return nil, err
@@ -443,7 +451,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			st.Skills = append(st.Skills, name)
 			return nil, w.Validate()
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"allow": placed(func(_ context.Context, args ...any) (any, error) {
 			st, err := asHandle[*workflow.Stage](args, 0, "Stage")
 			if err != nil {
 				return nil, err
@@ -469,7 +477,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return nil, w.Validate()
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"requireCommand": placed(func(_ context.Context, args ...any) (any, error) {
 			st, err := asHandle[*workflow.Stage](args, 0, "Stage")
 			if err != nil {
 				return nil, err
@@ -484,7 +492,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			st.Required = append(st.Required, name)
 			return nil, w.Validate()
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"useProjectInstructions": placed(func(_ context.Context, args ...any) (any, error) {
 			st, err := asHandle[*workflow.Stage](args, 0, "Stage")
 			if err != nil {
 				return nil, err
@@ -492,7 +500,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			st.ProjectInstructions = true
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"setDriver": placed(func(_ context.Context, args ...any) (any, error) {
 			st, err := asHandle[*workflow.Stage](args, 0, "Stage")
 			if err != nil {
 				return nil, err
@@ -507,7 +515,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			st.Route = route
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"setLevel": placed(func(_ context.Context, args ...any) (any, error) {
 			st, err := asHandle[*workflow.Stage](args, 0, "Stage")
 			if err != nil {
 				return nil, err
@@ -522,7 +530,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			st.Level = level
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"setTimeout": placed(func(_ context.Context, args ...any) (any, error) {
 			st, err := asHandle[*workflow.Stage](args, 0, "Stage")
 			if err != nil {
 				return nil, err
@@ -538,7 +546,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			st.Timeout = d
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"setOptional": placed(func(_ context.Context, args ...any) (any, error) {
 			st, err := asHandle[*workflow.Stage](args, 0, "Stage")
 			if err != nil {
 				return nil, err
@@ -546,7 +554,12 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			st.Optional = true
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+	}
+}
+
+func valueFuncs(absDir string) map[string]any {
+	return map[string]any{
+		"file": placed(func(_ context.Context, args ...any) (any, error) {
 			rel, err := asString(args, 0, "путь файла")
 			if err != nil {
 				return nil, err
@@ -557,7 +570,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return &handle[workflow.Instruction]{value: workflow.Instruction{File: filepath.Join(absDir, clean)}}, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"skill": placed(func(_ context.Context, args ...any) (any, error) {
 			name, err := asString(args, 0, "имя скилла")
 			if err != nil {
 				return nil, err
@@ -567,7 +580,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return &handle[workflow.Instruction]{value: workflow.Instruction{Skill: name}}, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"choice": placed(func(_ context.Context, args ...any) (any, error) {
 			rawList, err := asList(args, 0, "choice")
 			if err != nil {
 				return nil, err
@@ -582,7 +595,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return &handle[optionSpec]{value: optionSpec{typ: harness.OptionChoice, choices: choices}}, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"integer": placed(func(_ context.Context, args ...any) (any, error) {
 			minVal, err := asInt(args, 0, "минимум")
 			if err != nil {
 				return nil, err
@@ -593,17 +606,22 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return &handle[optionSpec]{value: optionSpec{typ: harness.OptionInteger, min: minVal, max: maxVal}}, nil
 		}),
-		placed(func(context.Context, ...any) (any, error) {
+		"text": placed(func(context.Context, ...any) (any, error) {
 			return &handle[optionSpec]{value: optionSpec{typ: harness.OptionText}}, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+	}
+}
+
+func launchFuncs() map[string]any {
+	return map[string]any{
+		"newLaunch": placed(func(_ context.Context, args ...any) (any, error) {
 			st, err := asHandle[*workflow.Stage](args, 0, "Stage")
 			if err != nil {
 				return nil, err
 			}
 			return &handle[*workflow.Launch]{value: &workflow.Launch{Stage: st}}, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"launchAddDiff": placed(func(_ context.Context, args ...any) (any, error) {
 			launch, err := asHandle[*workflow.Launch](args, 0, "Launch")
 			if err != nil {
 				return nil, err
@@ -620,7 +638,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"launchAddThreads": placed(func(_ context.Context, args ...any) (any, error) {
 			launch, err := asHandle[*workflow.Launch](args, 0, "Launch")
 			if err != nil {
 				return nil, err
@@ -640,7 +658,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"launchAddFindings": placed(func(_ context.Context, args ...any) (any, error) {
 			launch, err := asHandle[*workflow.Launch](args, 0, "Launch")
 			if err != nil {
 				return nil, err
@@ -660,7 +678,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"launchAddData": placed(func(_ context.Context, args ...any) (any, error) {
 			launch, err := asHandle[*workflow.Launch](args, 0, "Launch")
 			if err != nil {
 				return nil, err
@@ -677,7 +695,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			}
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"launchAddInstruction": placed(func(_ context.Context, args ...any) (any, error) {
 			launch, err := asHandle[*workflow.Launch](args, 0, "Launch")
 			if err != nil {
 				return nil, err
@@ -689,7 +707,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			launch.Instructions = append(launch.Instructions, text)
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"launchSetLevel": placed(func(_ context.Context, args ...any) (any, error) {
 			launch, err := asHandle[*workflow.Launch](args, 0, "Launch")
 			if err != nil {
 				return nil, err
@@ -705,7 +723,6 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 			return nil, nil
 		}),
 	}
-	return cliche.NewObject(keys, vals)
 }
 
 func (s *Script) reviewObject(review *workflow.Review, m *materials.Materials) *cliche.Object {
@@ -718,17 +735,16 @@ func (s *Script) reviewObject(review *workflow.Review, m *materials.Materials) *
 		threads = m.Threads
 	}
 
-	keys := []string{"diff", "threads", "findings", "has", "runAll", "comment", "addGap", "closeThreads", "publish"}
-	vals := []any{
-		diffVal,
-		placed(func(context.Context, ...any) (any, error) {
+	return object(map[string]any{
+		"diff": diffVal,
+		"threads": placed(func(context.Context, ...any) (any, error) {
 			out := make([]any, len(threads))
 			for i, t := range threads {
 				out[i] = &threadHandle{review: review, thread: t}
 			}
 			return out, nil
 		}),
-		placed(func(context.Context, ...any) (any, error) {
+		"findings": placed(func(context.Context, ...any) (any, error) {
 			findings := review.State().Findings
 			out := make([]any, len(findings))
 			for i, f := range findings {
@@ -736,14 +752,14 @@ func (s *Script) reviewObject(review *workflow.Review, m *materials.Materials) *
 			}
 			return out, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"has": placed(func(_ context.Context, args ...any) (any, error) {
 			d, err := asHandle[*workflow.Datum](args, 0, "Data")
 			if err != nil {
 				return nil, err
 			}
 			return d.Text != "", nil
 		}),
-		cliche.Async(func(ctx context.Context, args ...any) (any, error) {
+		"runAll": cliche.Async(func(ctx context.Context, args ...any) (any, error) {
 			rawLaunches, err := asList(args, 0, "запуски")
 			if err != nil {
 				return nil, wrapPlace(ctx, err)
@@ -770,7 +786,7 @@ func (s *Script) reviewObject(review *workflow.Review, m *materials.Materials) *
 			}
 			return out, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"comment": placed(func(_ context.Context, args ...any) (any, error) {
 			text, err := asString(args, 0, "заметка")
 			if err != nil {
 				return nil, err
@@ -778,7 +794,7 @@ func (s *Script) reviewObject(review *workflow.Review, m *materials.Materials) *
 			review.Comment(text)
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"addGap": placed(func(_ context.Context, args ...any) (any, error) {
 			text, err := asString(args, 0, "пробел")
 			if err != nil {
 				return nil, err
@@ -786,7 +802,7 @@ func (s *Script) reviewObject(review *workflow.Review, m *materials.Materials) *
 			review.AddGap(text)
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"closeThreads": placed(func(_ context.Context, args ...any) (any, error) {
 			items, err := asList(args, 0, "треды")
 			if err != nil {
 				return nil, err
@@ -802,7 +818,7 @@ func (s *Script) reviewObject(review *workflow.Review, m *materials.Materials) *
 			}
 			return nil, nil
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"publish": placed(func(_ context.Context, args ...any) (any, error) {
 			items, err := asList(args, 0, "находки")
 			if err != nil {
 				return nil, err
@@ -817,8 +833,7 @@ func (s *Script) reviewObject(review *workflow.Review, m *materials.Materials) *
 			}
 			return nil, review.Publish(findings)
 		}),
-	}
-	return cliche.NewObject(keys, vals)
+	})
 }
 
 func (s *Script) resultObject(res workflow.Result) *cliche.Object {
@@ -854,12 +869,12 @@ func (s *Script) resultObject(res workflow.Result) *cliche.Object {
 		}
 		return out, nil
 	}
-	return cliche.NewObject([]string{"failed", "all", "last"}, []any{
-		res.Failure != nil,
-		placed(func(_ context.Context, args ...any) (any, error) {
+	return object(map[string]any{
+		"failed": res.Failure != nil,
+		"all": placed(func(_ context.Context, args ...any) (any, error) {
 			return recordsOf(args)
 		}),
-		placed(func(_ context.Context, args ...any) (any, error) {
+		"last": placed(func(_ context.Context, args ...any) (any, error) {
 			recs, err := recordsOf(args)
 			if err != nil {
 				return nil, err
@@ -885,12 +900,11 @@ func toBridgeValue(v any) any {
 		}
 		return out
 	case map[string]any:
-		keys := slices.Sorted(maps.Keys(x))
-		vals := make([]any, len(keys))
-		for i, k := range keys {
-			vals[i] = toBridgeValue(x[k])
+		members := make(map[string]any, len(x))
+		for key, value := range x {
+			members[key] = toBridgeValue(value)
 		}
-		return cliche.NewObject(keys, vals)
+		return object(members)
 	default:
 		return fmt.Sprint(x)
 	}

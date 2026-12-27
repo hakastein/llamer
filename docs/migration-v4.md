@@ -46,7 +46,12 @@
 | `stages.<имя>.prompt` | `stage.addInstruction("…")` или отдельный файл вместо `prompts/rules.md` |
 | `stages.<имя>.paths` | Условие запуска `if (diff.touches("**/*_test.go"))`. Только эти файлы передаёт `launch.addDiff(diff.only("**/*_test.go"))` |
 
-Образцовому процессу нужен `level` в `.llamer.json`: в примере это `"level": 3`.
+Если у профилей свои `levels`, исправьте в образцовом процессе константу `topLevel`: это верхний уровень, который может
+выбрать `assess`. Она равна числу уровней в самом коротком списке `levels` на маршрутах `logic` и `skeptic`. Если уровней
+меньше, чем `topLevel`, `--preflight` сообщает о пробеле `level`.
+
+У всех этапов образцового процесса есть `setLevel`. Ключ `level` в `.llamer.json` нужен этапам, которые вы добавите без
+него.
 
 Встроенные скиллы версии 3 лежат в `.llamer/skills/` и правятся как файлы проекта. Скилл с тем же именем в каталоге из
 `skillPaths` — ошибка, поэтому оставьте один из двух.
@@ -63,6 +68,7 @@ const logicOn = (name, route) => new Stage(name)
   .allow(...tools, ...record)
   .requireCommand("review summary")
   .useProjectInstructions()
+  .setLevel(topLevel)
   .setDriver(route);
 
 const logic = logicOn("logic", "claude-pool");

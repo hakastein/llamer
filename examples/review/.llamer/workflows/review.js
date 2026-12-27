@@ -2,10 +2,12 @@ const { Stage, Command, Data, file, skill, choice, integer, text } = require("ll
 
 const issue = new Data("issue", "The issue from the tracker the code was written for, set before the code existed");
 
+// Верх шкалы assess. Ставим его уровнем logic и skeptic, чтобы --preflight нашёл профиль, у которого такого уровня нет.
+const topLevel = 5;
 const verdict = new Command("assess", "record the verdict on the request: nature, risk and review depth")
   .addOption("nature", choice("mechanical", "behavioral"), "does behaviour change")
   .addOption("risk", choice("low", "medium", "high"), "the same assessment in three steps")
-  .addOption("level", integer(1, 5), "how deep the review goes: 1 (cheapest) to 5 (priciest)")
+  .addOption("level", integer(1, topLevel), `how deep the review goes: 1 (cheapest) to ${topLevel} (priciest)`)
   .addOption("reason", text(), "what justifies the verdicts");
 
 const rules = file("prompts/rules.md");
@@ -20,13 +22,13 @@ const stage = (name, ...instructions) => {
 const assess = stage("assess", skill("assessing-review-scope")).setLevel(1).requireCommand(verdict);
 const threads = stage("threads").allow("review resolve", "review batch").setLevel(1);
 const logic = stage("logic", skill("reviewing-business-logic"))
-  .allow(...record).requireCommand("review summary").useProjectInstructions();
+  .allow(...record).requireCommand("review summary").useProjectInstructions().setLevel(topLevel);
 const quality = stage("quality", skill("reviewing-code-quality")).allow(...record).useProjectInstructions().setLevel(2);
 const comments = stage("comments", skill("reviewing-code-comments")).allow(...record).setLevel(1);
 const tests = stage("tests", skill("reviewing-unit-tests")).allow(...record).setLevel(1);
 const dedupe = stage("dedupe").allow("review dupe", "review batch").setLevel(1);
 const skeptic = stage("skeptic", skill("refuting-review-findings"))
-  .allow("review verdict", "review batch").useProjectInstructions();
+  .allow("review verdict", "review batch").useProjectInstructions().setLevel(topLevel);
 
 exports.review = async (review) => {
   const { diff } = review;
