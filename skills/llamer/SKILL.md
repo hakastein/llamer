@@ -23,12 +23,11 @@ description: Use when reviewing changes with LLaMer — uncommitted, staged, unp
 
 ## Personal config
 
-`.llamer.local.json` next to `.llamer.json` (or next to the `--config` file) is a JSON Merge Patch over it: objects merge, arrays and values replace, `null` removes a key. A `drivers.<name>` node that carries `type` replaces the project's node as a whole. The file stays out of the repository. Only `claude` installed, every stage on it, shallower by default:
+`.llamer.local.json` next to `.llamer.json` (or next to the `--config` file) is a JSON Merge Patch over it: objects merge, arrays and values replace, `null` removes a key. A `drivers.<name>` node that carries `type` replaces the project's node as a whole. The file stays out of the repository. Only `claude` installed, every stage on it:
 
 ```json
 {
   "driver": "claude",
-  "level": 2,
   "drivers": {
     "claude": { "type": "claude" },
     "codex-pool": { "type": "claude" }
@@ -36,7 +35,7 @@ description: Use when reviewing changes with LLaMer — uncommitted, staged, unp
 }
 ```
 
-`driver` and `level` serve the stages that set none of their own in `review.js`. A stage that calls `setDriver("codex-pool")` keeps that name, so redefine the node under the same name; do this for every route named in `setDriver`. `level` is a rung number up to the top of the shortest ladder `drivers.<name>.levels` among the profiles of the route; a lower number is a cheaper model.
+`driver` and `level` serve the stages that set none of their own in `review.js`. A stage that calls `setDriver("codex-pool")` keeps that name, so redefine the node under the same name; do this for every route named in `setDriver`. `level` is a rung number up to the top of the shortest ladder `drivers.<name>.levels` among the profiles of the route; a lower number is a cheaper model. To make a personal run cheaper, replace the `levels` of the profile with cheaper models and keep the number of rungs: a stage whose level the ladder lacks is a `level` gap, and the reference process checks `logic` and `skeptic` against five rungs (`topLevel` in `review.js`).
 
 ## The result
 

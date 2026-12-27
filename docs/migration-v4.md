@@ -40,15 +40,15 @@
 | `stages.<имя>.skills.always` | `stage.addInstruction(skill("project-knowledge"))` |
 | `stages.<имя>.skills.onDemand` | `stage.addSkill("developing-backend")` |
 | `stages.<имя>.level` с номером | `stage.setLevel(2)` |
-| `"level": "assessed"` | `launch.setLevel(level)` при запуске, где `level` — поле вердикта `assess`. Для проверки до запуска нужен ещё `level` в `.llamer.json` или `stage.setLevel` |
+| `"level": "assessed"` | `launch.setLevel(level)` при запуске, где `level` — поле вердикта `assess`. При объявлении задайте верхний уровень шкалы, `stage.setLevel(topLevel)`: по нему LLaMer проверит профили до запуска |
 | `stages.<имя>.timeout` | `stage.setTimeout("40m")` |
 | `stages.<имя>.allow` | `stage.allow("nav def")` |
 | `stages.<имя>.prompt` | `stage.addInstruction("…")` или отдельный файл вместо `prompts/rules.md` |
 | `stages.<имя>.paths` | Условие запуска `if (diff.touches("**/*_test.go"))`. Только эти файлы передаёт `launch.addDiff(diff.only("**/*_test.go"))` |
 
 Если у профилей свои `levels`, исправьте в образцовом процессе константу `topLevel`: это верхний уровень, который может
-выбрать `assess`. Она равна числу уровней в самом коротком списке `levels` на маршрутах `logic` и `skeptic`. Если уровней
-меньше, чем `topLevel`, `--preflight` сообщает о пробеле `level`.
+выбрать `assess`. Она равна числу уровней в самом коротком списке `levels` на маршрутах этапов, которые получают уровень от
+`assess`: `logic` и `skeptic`. Если у профиля уровней меньше, `--preflight` возвращает запись `level` в `gaps`.
 
 У всех этапов образцового процесса есть `setLevel`. Ключ `level` в `.llamer.json` нужен этапам, которые вы добавите без
 него.

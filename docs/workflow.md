@@ -184,6 +184,18 @@ await review.runAll(
 конфига нужен и тогда, когда скрипт задаёт уровень при запуске: LLaMer проверяет его до начала ревью. Уровень должен быть
 у каждого профиля маршрута. Если скрипт задал при запуске уровень, которого у профиля нет, этап сорван.
 
+Когда уровень выбирает этап, объявите верх его шкалы один раз и задайте тот же уровень зависимым этапам. Тогда
+`--preflight` найдёт профиль с коротким списком уровней до начала ревью:
+
+```js
+const topLevel = 5;
+const verdict = new Command("assess", "record the review depth")
+  .addOption("level", integer(1, topLevel), "how deep the review goes");
+const logic = new Stage("logic").addInstruction(file("prompts/logic.md")).setLevel(topLevel);
+```
+
+При запуске `launch.setLevel(level)` заменит этот уровень выбранным.
+
 **Повторный запуск.** Один этап можно запустить несколько раз. Второй запуск `logic` называется `logic_2`.
 
 ## Материалы
