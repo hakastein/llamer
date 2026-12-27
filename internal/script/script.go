@@ -634,7 +634,9 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 				if !ok {
 					return nil, errors.New("addThreads принимает список тредов из review.threads()")
 				}
-				launch.Threads = append(launch.Threads, th.thread)
+				if !slices.ContainsFunc(launch.Threads, func(t materials.Thread) bool { return t.ID == th.thread.ID }) {
+					launch.Threads = append(launch.Threads, th.thread)
+				}
 			}
 			return nil, nil
 		}),
@@ -652,7 +654,9 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 				if !ok {
 					return nil, errors.New("addFindings принимает список находок из review.findings()")
 				}
-				launch.Findings = append(launch.Findings, fh.current())
+				if !slices.ContainsFunc(launch.Findings, func(f *domain.Finding) bool { return f.ID == fh.id }) {
+					launch.Findings = append(launch.Findings, fh.current())
+				}
 			}
 			return nil, nil
 		}),

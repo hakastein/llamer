@@ -452,27 +452,17 @@ func judgeAttempt(o *agent.Outcome, name, driver string, journal *domain.Journal
 func missingRequired(state *domain.State, required []string) []string {
 	var missing []string
 	for _, cmd := range required {
-		if !hasRecordedCommand(state, cmd) {
+		if !recorded(state, cmd) {
 			missing = append(missing, cmd)
 		}
 	}
 	return missing
 }
 
-func hasRecordedCommand(state *domain.State, name string) bool {
-	switch name {
-	case "summary":
-		return len(state.Summaries) > 0
-	case "finding":
-		return len(state.Findings) > 0
-	case "resolve":
-		return len(state.Resolved) > 0
-	default:
-		for _, c := range state.Commands {
-			if c.Command == name {
-				return true
-			}
-		}
-		return false
+func recorded(state *domain.State, cmd string) bool {
+	if cmd != "batch" {
+		return state.Recorded(cmd)
 	}
+	// Ищем любую запись этапа, потому что batch пишет в журнал события вложенных команд, а не своё.
+	return len(state.Commands) > 0 || slices.ContainsFunc(harness.WriteCommands, state.Recorded)
 }

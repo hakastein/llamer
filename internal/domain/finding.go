@@ -82,10 +82,6 @@ func (f *Finding) Key() string { return f.At() + "\n" + f.Text }
 
 func (f *FindingEvent) Span() int { return f.LineEnd - f.Line + 1 }
 
-func (f *Finding) Survives() bool { return !f.Refuted && f.DuplicateOf == 0 }
-
-func (f *Finding) AwaitsVerdict() bool { return !f.Verdicted && f.DuplicateOf == 0 }
-
 // Revise меняет только названные поля.
 func (f *Finding) Revise(a *Amend) {
 	if a.Text != nil {

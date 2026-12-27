@@ -277,11 +277,15 @@ func (r *Review) Outcome() (*Outcome, error) {
 			notLaunched = append(notLaunched, st.Name)
 		}
 	}
+	gaps := slices.Clone(r.gaps)
+	if n := r.state.SkippedLines; n > 0 {
+		gaps = append(gaps, fmt.Sprintf("повреждённых строк журнала: %d, эти записи потеряны", n))
+	}
 	return &Outcome{
 		Findings:    slices.Clone(r.findings),
 		Comments:    slices.Clone(r.comments),
 		Resolved:    slices.Clone(r.resolved),
-		Gaps:        slices.Clone(r.gaps),
+		Gaps:        gaps,
 		Notices:     slices.Clone(r.notices),
 		NotLaunched: notLaunched,
 		Failed:      r.failed,

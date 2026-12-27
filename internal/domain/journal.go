@@ -103,16 +103,6 @@ type Command struct {
 // Restart — новая попытка этапа: его прежние записи не действуют, номера находок остаются за ними.
 type Restart struct{ Meta }
 
-// StageFailed — срыв этапа. Отличает сорванный этап от этапа без находок:
-// процесс мог завершиться до первой записи в журнал.
-// RateLimit — сведения о лимитах из потока драйвера как есть.
-type StageFailed struct {
-	Meta
-	Key       string          `json:"key"`
-	Reason    string          `json:"reason"`
-	RateLimit json.RawMessage `json:"rateLimit"`
-}
-
 func (*FindingEvent) Kind() string { return "finding" }
 func (*Amend) Kind() string        { return "amend" }
 func (*Verdict) Kind() string      { return "verdict" }
@@ -122,10 +112,9 @@ func (*Summary) Kind() string      { return "summary" }
 func (*Stop) Kind() string         { return "stop" }
 func (*Command) Kind() string      { return "command" }
 func (*Restart) Kind() string      { return "restart" }
-func (*StageFailed) Kind() string  { return "stage-failed" }
 
 func newEvent(kind string) Event {
-	for _, e := range []Event{&FindingEvent{}, &Amend{}, &Verdict{}, &Dupe{}, &Resolve{}, &Summary{}, &Stop{}, &Command{}, &Restart{}, &StageFailed{}} {
+	for _, e := range []Event{&FindingEvent{}, &Amend{}, &Verdict{}, &Dupe{}, &Resolve{}, &Summary{}, &Stop{}, &Command{}, &Restart{}} {
 		if e.Kind() == kind {
 			return e
 		}
@@ -219,22 +208,17 @@ func (j *Journal) State() *State {
 	return stateFrom(events, broken)
 }
 
-// RecordFailure — срыв этапа в его журнал.
-func (j *Journal) RecordFailure(stage, key, reason string, rateLimit json.RawMessage) error {
-	return j.Append(&StageFailed{Meta: Meta{Stage: stage}, Key: key, Reason: reason, RateLimit: rateLimit})
-}
-
 // State — свёртка событий журнала.
 type State struct {
 	Findings     []*Finding
 	byID         map[int]*Finding
 	nextID       int
 	events       []Event
+	recorded     map[string]bool
 	Summaries    []*Summary
 	Stopped      []*Stop
 	Commands     []*Command
 	Resolved     []*Resolve
-	Failures     []*StageFailed
 	SkippedLines int
 }
 
@@ -245,7 +229,7 @@ func buildState(events []Event, broken int, allow func(stage string) bool) *Stat
 			lastRestart[e.Header().Stage] = i
 		}
 	}
-	s := &State{byID: map[int]*Finding{}, events: events, SkippedLines: broken}
+	s := &State{byID: map[int]*Finding{}, events: events, recorded: map[string]bool{}, SkippedLines: broken}
 	for i, e := range events {
 		if _, ok := e.(*Restart); ok {
 			continue
@@ -262,10 +246,18 @@ func buildState(events []Event, broken int, allow func(stage string) bool) *Stat
 			}
 			continue
 		}
+		name := e.Kind()
+		if c, ok := e.(*Command); ok {
+			name = c.Command
+		}
+		s.recorded[name] = true
 		s.Apply(e)
 	}
 	return s
 }
+
+// Recorded — есть ли в журнале действующая запись команды review: встроенной или объявленной.
+func (s *State) Recorded(command string) bool { return s.recorded[command] }
 
 func stateFrom(events []Event, broken int) *State {
 	return buildState(events, broken, nil)
@@ -313,29 +305,7 @@ func (s *State) Apply(event Event) {
 		s.Stopped = append(s.Stopped, e)
 	case *Command:
 		s.Commands = append(s.Commands, e)
-	case *StageFailed:
-		s.Failures = append(s.Failures, e)
 	}
-}
-
-func (s *State) Surviving() []*Finding {
-	var out []*Finding
-	for _, f := range s.Findings {
-		if f.Survives() {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-func (s *State) Kept() []*Finding {
-	var out []*Finding
-	for _, f := range s.Findings {
-		if f.DuplicateOf == 0 {
-			out = append(out, f)
-		}
-	}
-	return out
 }
 
 func (s *State) FindingByID(id int) *Finding { return s.byID[id] }
