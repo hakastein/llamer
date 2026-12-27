@@ -80,7 +80,7 @@ type Resolve struct {
 	Reason string `json:"reason"`
 }
 
-// Summary — сводка разбирающего этапа.
+// Summary — сводка этапа.
 type Summary struct {
 	Meta
 	Text string `json:"text"`

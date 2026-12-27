@@ -130,8 +130,9 @@ var commands = []*Command{
 	},
 	{
 		Name: "list", Summary: "print the run journal: number, severity and place of every finding", Prints: true,
-		Manual: "The whole journal, every stage, including findings already dropped from" +
-			" publication ([refuted], [duplicate of #N]). A write confirms without a number," +
+		Manual: "Findings of the runs that finished before this stage's wave started, and your own," +
+			" including the refuted and the duplicate ones ([refuted], [duplicate of #N])." +
+			" A write confirms without a number," +
 			" so this is where a number comes from outside a batch report.",
 		build: list,
 	},
@@ -162,16 +163,14 @@ var WriteCommands = func() []string {
 func declaredCommand(d *DeclaredCommand) *Command {
 	opts := make([]Option, len(d.Options))
 	for i, o := range d.Options {
-		placeholder := "<text>"
+		opt := Option{Flags: "--" + o.Name + " <text>", Hint: o.Hint, Required: true}
 		switch o.Type {
 		case OptionChoice:
-			placeholder = "<value>"
-		case OptionInteger:
-			placeholder = "<number>"
-		}
-		opt := Option{Flags: "--" + o.Name + " " + placeholder, Hint: o.Hint, Required: true}
-		if o.Type == OptionChoice {
+			opt.Flags = "--" + o.Name + " <value>"
 			opt.Choices = slices.Clone(o.Choices)
+		case OptionInteger:
+			opt.Flags = "--" + o.Name + " <number>"
+			opt.Hint = strings.TrimSpace(fmt.Sprintf("%s (%d to %d)", o.Hint, o.Min, o.Max))
 		}
 		opts[i] = opt
 	}

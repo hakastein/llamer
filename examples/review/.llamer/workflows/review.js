@@ -7,7 +7,7 @@ const topLevel = 5;
 const verdict = new Command("assess", "record the verdict on the request: nature, risk and review depth")
   .addOption("nature", choice("mechanical", "behavioral"), "does behaviour change")
   .addOption("risk", choice("low", "medium", "high"), "the same assessment in three steps")
-  .addOption("level", integer(1, topLevel), `how deep the review goes: 1 (cheapest) to ${topLevel} (priciest)`)
+  .addOption("level", integer(1, topLevel), "how deep the review goes: 1 is the cheapest")
   .addOption("reason", text(), "what justifies the verdicts");
 
 const rules = file("prompts/rules.md");

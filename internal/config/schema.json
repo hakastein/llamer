@@ -18,7 +18,21 @@
     "drivers": {
       "type": "object",
       "additionalProperties": {
-        "type": "object"
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "claude",
+              "codex",
+              "antigravity",
+              "fallback",
+              "balance"
+            ]
+          }
+        }
       }
     },
     "level": {

@@ -107,7 +107,7 @@ func nothingOwnNote(task *materials.TaskChanges, markSha string) string {
 	return gitlab.WithRevisionMark(gitlab.StatusMarker+"\n_"+NothingOwnText(task)+"_\n\n"+ScopeBlock(task), markSha)
 }
 
-// CollectDropped — строки лога о находках, снятых дедупликацией и скептиком.
+// CollectDropped — строки лога о повторах и опровергнутых находках.
 func CollectDropped(findings []*domain.Finding) []string {
 	var lines, duplicates, refuted []string
 	for _, f := range findings {
@@ -118,10 +118,10 @@ func CollectDropped(findings []*domain.Finding) []string {
 		}
 	}
 	if len(duplicates) > 0 {
-		lines = append(append(lines, fmt.Sprintf("дедупликация сняла находок: %d", len(duplicates))), duplicates...)
+		lines = append(append(lines, fmt.Sprintf("помечено повторами: %d", len(duplicates))), duplicates...)
 	}
 	if len(refuted) > 0 {
-		lines = append(append(lines, fmt.Sprintf("скептик опроверг находок: %d", len(refuted))), refuted...)
+		lines = append(append(lines, fmt.Sprintf("опровергнуто находок: %d", len(refuted))), refuted...)
 	}
 	return lines
 }

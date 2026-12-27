@@ -93,12 +93,12 @@ type optionSpec struct {
 	max     int
 }
 
-func trimFile(file string) string {
+func placedError(file string, line int, err error) *Error {
 	file = strings.TrimPrefix(file, sourceName+":")
 	if file == entryFile {
-		return scriptFile
+		file, line = scriptFile, 0
 	}
-	return file
+	return &Error{File: file, Line: line, err: err}
 }
 
 func wrapPlace(ctx context.Context, err error) error {
@@ -110,7 +110,7 @@ func wrapPlace(ctx context.Context, err error) error {
 		return err
 	}
 	file, line, _ := cliche.Place(ctx)
-	return &Error{File: trimFile(file), Line: line, err: err}
+	return placedError(file, line, err)
 }
 
 func placed(fn func(ctx context.Context, args ...any) (any, error)) cliche.Func {
@@ -206,7 +206,7 @@ func Load(ctx context.Context, dir string) (*Script, error) {
 		cancel(fmt.Errorf("загрузка скрипта превысила %s", loadTimeout))
 	})
 
-	host := s.hostModule(absDir, func() {
+	host := s.hostModule(root, func() {
 		loadTimer.Stop()
 		close(loaded)
 	})
@@ -269,7 +269,7 @@ func (s *Script) translateError(err error) error {
 	}
 	var ce *cliche.ScriptError
 	if errors.As(err, &ce) {
-		return &Error{File: trimFile(ce.File), Line: ce.Line, err: errors.New(ce.Message)}
+		return placedError(ce.File, ce.Line, errors.New(ce.Message))
 	}
 	return err
 }
@@ -310,7 +310,7 @@ func object(members map[string]any) *cliche.Object {
 	return cliche.NewObject(keys, values)
 }
 
-func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
+func (s *Script) hostModule(root *os.Root, onLoaded func()) *cliche.Object {
 	members := map[string]any{
 		"wait": cliche.Func(func(context.Context, ...any) (any, error) {
 			onLoaded()
@@ -325,7 +325,7 @@ func (s *Script) hostModule(absDir string, onLoaded func()) *cliche.Object {
 		}),
 	}
 	maps.Copy(members, declarationFuncs(s.Workflow))
-	maps.Copy(members, valueFuncs(absDir))
+	maps.Copy(members, valueFuncs(root))
 	maps.Copy(members, launchFuncs())
 	return object(members)
 }
@@ -557,18 +557,17 @@ func declarationFuncs(w *workflow.Workflow) map[string]any {
 	}
 }
 
-func valueFuncs(absDir string) map[string]any {
+func valueFuncs(root *os.Root) map[string]any {
 	return map[string]any{
 		"file": placed(func(_ context.Context, args ...any) (any, error) {
 			rel, err := asString(args, 0, "путь файла")
 			if err != nil {
 				return nil, err
 			}
-			clean := filepath.FromSlash(rel)
-			if !filepath.IsLocal(clean) {
-				return nil, fmt.Errorf("путь «%s» выходит за пределы каталога скрипта", rel)
+			if _, err := root.Stat(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("файл промпта «%s» не открыть в каталоге скрипта: %w", rel, err)
 			}
-			return &handle[workflow.Instruction]{value: workflow.Instruction{File: filepath.Join(absDir, clean)}}, nil
+			return &handle[workflow.Instruction]{value: workflow.Instruction{File: filepath.Join(root.Name(), rel)}}, nil
 		}),
 		"skill": placed(func(_ context.Context, args ...any) (any, error) {
 			name, err := asString(args, 0, "имя скилла")
