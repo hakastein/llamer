@@ -564,6 +564,9 @@ func valueFuncs(root *os.Root) map[string]any {
 			if err != nil {
 				return nil, err
 			}
+			// Сокращаем путь до проверки, потому что читать файл будем по сокращённому: Join убирает из него «..».
+			rel = filepath.Clean(rel)
+			// Отсутствующий файл пропускаем, потому что его вместе с остальными пробелами покажет --preflight.
 			if _, err := root.Stat(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return nil, fmt.Errorf("файл промпта «%s» не открыть в каталоге скрипта: %w", rel, err)
 			}
