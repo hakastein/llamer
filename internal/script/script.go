@@ -32,7 +32,7 @@ const (
 //go:embed sdk/*.js
 var sdkFiles embed.FS
 
-// Error — ошибка скрипта или ошибка LLaMer на его вызов. File — путь от каталога скрипта.
+// Error — ошибка скрипта или ошибка LLaMer на его вызов. File — путь от каталога скрипта; пуст, если место неизвестно.
 type Error struct {
 	File string
 	Line int
@@ -40,13 +40,14 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
-	if e.File != "" && e.Line > 0 {
-		return fmt.Sprintf("%s:%s:%d: %s", sourceName, e.File, e.Line, e.err)
-	}
+	place := sourceName
 	if e.File != "" {
-		return fmt.Sprintf("%s:%s: %s", sourceName, e.File, e.err)
+		place += ":" + e.File
 	}
-	return e.err.Error()
+	if e.Line > 0 {
+		place += fmt.Sprintf(":%d", e.Line)
+	}
+	return place + ": " + e.err.Error()
 }
 
 func (e *Error) Unwrap() error { return e.err }
@@ -95,7 +96,11 @@ type optionSpec struct {
 
 func placedError(file string, line int, err error) *Error {
 	file = strings.TrimPrefix(file, sourceName+":")
-	if file == entryFile {
+	switch {
+	case file == entryFile && line == 0:
+		// Не называем файл, потому что движок помнит место только у объектов Error, а для throw "текст" подставляет модуль входа.
+		file = ""
+	case file == entryFile:
 		file, line = scriptFile, 0
 	}
 	return &Error{File: file, Line: line, err: err}
