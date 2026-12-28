@@ -19,7 +19,7 @@ description: Use when reviewing changes with LLaMer — uncommitted, staged, unp
 - `--exclude` repeats: add `--exclude <shared branch>` for every branch merged into this one whose code passed its own review (`--exclude origin/develop`). Everything reachable from an excluded revision stays out, merges included. It does not combine with `--base`.
 - Revisions are taken as they are: `git fetch` the target and shared branches first. A shallow clone fails with no common history.
 - `--data <name>=<file>` passes a text the process declares with `new Data("<name>", …)` in `review.js`; an undeclared name fails before the run. The reference process declares `issue`, the task the code was written for. The text is yours to fetch — from the tracker, the MR description, the user: write it to a file outside the tree and pass `--data issue=<file>`. Without it the review has no task to check the implementation against.
-- `--preflight` loads the process and checks every declared stage — route, login, level, skills, prompt files — without starting an agent. It prints YAML: `gaps` block the run, `notices` name optional stages that will not run. A missing or broken script and an undeclared `--data` name leave stdout empty: the reason is on stderr, with file and line.
+- `--preflight` loads the process and checks every declared stage — route, login, level, skills, prompt files — without starting an agent. It prints YAML: `gaps` block the run, `notices` name optional stages that will not run. A missing or broken script and an undeclared `--data` name leave stdout empty: the reason is on stderr, for a script error with file and line.
 
 ## Personal config
 
