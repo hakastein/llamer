@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hakastein/llamer/internal/domain"
@@ -12,22 +13,42 @@ import (
 )
 
 // Brief — задание этапа: JSON-файл, путь до него приходит переменной окружения.
-// Siblings — экземпляры того же этапа на других драйверах: их находок этап не
-// видит. RelatedRequired — требовать ли у находки `--related`. Scale — верх
-// шкалы уровней, из которой оценщик берёт глубину разбора.
 type Brief struct {
-	Stage           string             `json:"stage"`
-	Driver          string             `json:"driver,omitempty"`
-	Name            string             `json:"name"`
-	Siblings        []string           `json:"siblings"`
-	JournalDir      string             `json:"journalDir"`
-	BaseSha         string             `json:"baseSha"`
-	DiffPath        string             `json:"diffPath"`
-	Revs            []string           `json:"revs"`
-	RelatedRequired bool               `json:"relatedRequired"`
-	Commands        []string           `json:"commands"`
-	Scale           int                `json:"scale"`
-	Threads         []materials.Thread `json:"threads,omitempty"`
+	Stage      string             `json:"stage"`
+	Driver     string             `json:"driver,omitempty"`
+	Name       string             `json:"name"`
+	JournalDir string             `json:"journalDir"`
+	BaseSha    string             `json:"baseSha"`
+	DiffPath   string             `json:"diffPath"`
+	Revs       []string           `json:"revs"`
+	Commands   []string           `json:"commands"`
+	Threads    []materials.Thread `json:"threads,omitempty"`
+	// Visible — запуски, чьи находки видит этап; свои он видит всегда.
+	Visible  []string           `json:"visible"`
+	Declared []*DeclaredCommand `json:"declared,omitempty"`
+}
+
+// DeclaredCommand — команда, которую объявил скрипт процесса. Все её поля обязательны.
+type DeclaredCommand struct {
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Options     []DeclaredOption `json:"options"`
+}
+
+const (
+	OptionChoice  = "choice"
+	OptionInteger = "integer"
+	OptionText    = "text"
+)
+
+// DeclaredOption — поле объявленной команды. Type — одно из Option….
+type DeclaredOption struct {
+	Name    string   `json:"name"`
+	Type    string   `json:"type"`
+	Choices []string `json:"choices,omitempty"`
+	Min     int      `json:"min,omitempty"`
+	Max     int      `json:"max,omitempty"`
+	Hint    string   `json:"hint"`
 }
 
 func readBrief(path string) (*Brief, error) {
@@ -38,8 +59,7 @@ func readBrief(path string) (*Brief, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Этапу комментариев место докажет сам комментарий: требование снимается только явно.
-	b := &Brief{RelatedRequired: true}
+	b := &Brief{}
 	if err := json.Unmarshal(data, b); err != nil {
 		return nil, err
 	}
@@ -53,11 +73,12 @@ func readBrief(path string) (*Brief, error) {
 
 // Context — зависимости команд; берутся по первому обращению, чтобы `stop` работал и без диффа.
 type Context struct {
-	brief   *Brief
-	journal *domain.Journal
-	cwd     string
-	state   *domain.State
-	diff    *materials.Diff
+	brief    *Brief
+	journal  *domain.Journal
+	cwd      string
+	commands []*Command
+	state    *domain.State
+	diff     *materials.Diff
 }
 
 func (c *Context) Stage() string { return c.brief.Stage }
@@ -66,7 +87,8 @@ func (c *Context) Commands() []string { return c.brief.Commands }
 
 func (c *Context) State() *domain.State {
 	if c.state == nil {
-		c.state = domain.ReadRunState(c.brief.JournalDir).HideStages(c.brief.Siblings)
+		visible := append(slices.Clone(c.brief.Visible), c.brief.Stage)
+		c.state = domain.ReadRunState(c.brief.JournalDir).Only(visible...)
 	}
 	return c.state
 }

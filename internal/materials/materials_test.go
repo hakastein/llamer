@@ -477,24 +477,107 @@ func TestHunkEndingWithBlankContext(t *testing.T) {
 	base := commit(t, dir, map[string]string{"zz.txt": "x\n\n"}, "base")
 	head := commit(t, dir, map[string]string{"zz.txt": "y\n\n"}, "edit")
 
-	req := &fakeRequest{
-		kind:         "revisions",
-		head:         head,
-		base:         base,
-		explicitBase: base,
-	}
-	scope, err := materials.PlanReviewScope(context.Background(), req, dir, false)
+	diff, err := materials.OverRange(t.Context(), base, []string{base, head}, dir)
 	require.NoError(t, err)
-	require.False(t, scope.NothingOwn)
+	text, err := diff.Text(t.Context(), 3)
+	require.NoError(t, err)
+	parsed, err := materials.FromText(text, base, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"zz.txt"}, parsed.Files)
+	assert.True(t, parsed.HasLine("zz.txt", 1, false))
+}
 
-	saved := map[string]string{}
-	m, err := materials.Gather(context.Background(), req, dir, scope, "", func(name, text string) (string, error) {
-		saved[name] = text
-		return filepath.Join(dir, name+".diff"), nil
-	})
+func branchDiff(t *testing.T) *materials.Diff {
+	t.Helper()
+	isolateGit(t)
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	base := commit(t, dir, map[string]string{"src/kept.go": "package a\n", "src/gone.go": "b\n", "src/old_test.go": "line1\nline2\nline3\n"}, "base")
+	runGit(t, dir, "rm", "-q", "src/gone.go")
+	runGit(t, dir, "mv", "src/old_test.go", "src/new_test.go")
+	head := commit(t, dir, map[string]string{"src/kept.go": "package b\n", "src/fresh.go": "// заметка\nvar A = 1\n", "src/new_test.go": "line1\nline2\nline3\nline4\n"}, "head")
+	diff, err := materials.OverRange(t.Context(), base, []string{base, head}, dir)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"zz.txt"}, m.Diff.Files)
-	assert.True(t, m.TaskAnchors.HasLine("zz.txt", 1, false))
+	return diff
+}
+
+func TestStatus(t *testing.T) {
+	diff := branchDiff(t)
+	for file, want := range map[string]materials.Status{
+		"src/fresh.go":    materials.StatusAdded,
+		"src/kept.go":     materials.StatusModified,
+		"src/gone.go":     materials.StatusDeleted,
+		"src/new_test.go": materials.StatusRenamed,
+	} {
+		t.Run(string(want), func(t *testing.T) {
+			assert.Equal(t, want, diff.Status(file))
+		})
+	}
+}
+
+func TestOnly(t *testing.T) {
+	only, err := branchDiff(t).Only("**/*_test.go")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"src/new_test.go"}, only.Files)
+	assert.Equal(t, 1, only.ChangedLineCount())
+	assert.Equal(t, "src/old_test.go", only.OldPathOf("src/new_test.go"))
+	text, err := only.Text(t.Context(), 3)
+	require.NoError(t, err)
+	assert.Contains(t, text, "+line4")
+	assert.NotContains(t, text, "package b")
+}
+
+func TestOnlyEveryFileIsNewDiff(t *testing.T) {
+	diff := branchDiff(t)
+	only, err := diff.Only("**")
+	require.NoError(t, err)
+	assert.Equal(t, diff.Files, only.Files)
+	assert.NotSame(t, diff, only)
+}
+
+func TestMatchesAny(t *testing.T) {
+	diff := branchDiff(t)
+	tests, err := diff.MatchesAny("**/*_test.go")
+	require.NoError(t, err)
+	assert.True(t, tests)
+	docs, err := diff.MatchesAny("docs/**")
+	require.NoError(t, err)
+	assert.False(t, docs)
+}
+
+func TestOnlyBadMask(t *testing.T) {
+	diff := branchDiff(t)
+	_, err := diff.Only("src/[")
+	require.Error(t, err)
+	_, err = diff.Only("src/**")
+	assert.NoError(t, err)
+}
+
+func TestMatchesAnyBadMask(t *testing.T) {
+	diff := branchDiff(t)
+	_, err := diff.MatchesAny("src/[")
+	require.Error(t, err)
+	_, err = diff.MatchesAny("src/**")
+	assert.NoError(t, err)
+}
+
+func TestComments(t *testing.T) {
+	comments := branchDiff(t).Comments()
+	assert.Equal(t, []string{"src/fresh.go"}, comments.Files)
+	text, err := comments.Text(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Contains(t, text, "заметка")
+	assert.Contains(t, text, "var A = 1")
+	assert.NotContains(t, text, "package b")
+}
+
+func TestRepeatedShare(t *testing.T) {
+	t.Parallel()
+	diff, err := materials.FromText("diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,1 @@\n-one(1)\n+two(1)\n@@ -5,1 +5,1 @@\n-one(2)\n+two(2)\n@@ -9,0 +10,2 @@\n+x\n+y\n@@ -20,0 +23,2 @@\n+z\n+w\n", "", nil)
+	require.NoError(t, err)
+	share, err := diff.RepeatedShare(t.Context())
+	require.NoError(t, err)
+	assert.InDelta(t, 0.5, share, 0)
 }
 
 func TestMatchesAnyMask(t *testing.T) {

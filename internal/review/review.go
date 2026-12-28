@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/hakastein/llamer/internal/artifacts"
 	"github.com/hakastein/llamer/internal/config"
 	"github.com/hakastein/llamer/internal/git"
 	"github.com/hakastein/llamer/internal/gitlab"
@@ -20,9 +24,11 @@ import (
 	"github.com/hakastein/llamer/internal/logx"
 	"github.com/hakastein/llamer/internal/materials"
 	"github.com/hakastein/llamer/internal/report"
-	artifacts "github.com/hakastein/llamer/internal/reviewartifacts"
+	reviewartifacts "github.com/hakastein/llamer/internal/reviewartifacts"
 	"github.com/hakastein/llamer/internal/runenv"
+	"github.com/hakastein/llamer/internal/script"
 	"github.com/hakastein/llamer/internal/stages"
+	"github.com/hakastein/llamer/internal/workflow"
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/prices"
 	"github.com/hakastein/smith/router"
@@ -34,21 +40,27 @@ import (
 type Options struct {
 	Publish, DryRun, SinceLast, Preflight bool
 	Input                                 string // gitlab или revisions
-	MR, Base, Head, Task, Config          string
+	MR, Base, Head, Config                string
 	PublishTo                             string
 	Exclude                               []string
+	Data                                  map[string]string
 }
 
 type gap = drivers.Gap
+
+type emptyFS struct{}
+
+func (emptyFS) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
 
 // ready — итог проверки окружения.
 type ready struct {
 	root      string
 	config    *config.Config
-	graph     *router.Graph
+	script    *script.Script
 	readiness *router.Readiness
 	library   *skills.Library
 	gaps      []gap
+	notices   []gap
 }
 
 func gitlabGaps(o *Options, env map[string]string) []gap {
@@ -64,7 +76,33 @@ func gitlabGaps(o *Options, env map[string]string) []gap {
 	return gaps
 }
 
-// checkReadiness — пробелы окружения: git, конфиг, драйверы и их вход, токен GitLab, наличие скиллов.
+func workflowRoutes(w *workflow.Workflow, cfg *config.Config) []string {
+	var routes []string
+	for _, st := range w.Stages {
+		route := st.Route
+		if route == "" {
+			route = cfg.Driver
+		}
+		if len(cfg.Graph.Leaves(route)) > 0 && !slices.Contains(routes, route) {
+			routes = append(routes, route)
+		}
+	}
+	return routes
+}
+
+func workflowSkills(w *workflow.Workflow) []string {
+	var names []string
+	for _, st := range w.Stages {
+		for _, name := range st.Skills {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// checkReadiness — пробелы окружения: git, конфиг, скрипт, данные, драйверы, скиллы, файлы промптов, GitLab.
 func checkReadiness(ctx context.Context, cwd string, o *Options, factories map[string]drivers.Factory, env map[string]string) (*ready, error) {
 	root, err := git.RepoRoot(ctx, cwd)
 	if err != nil {
@@ -80,51 +118,64 @@ func checkReadiness(ctx context.Context, cwd string, o *Options, factories map[s
 		if !errors.As(err, &cfgErr) {
 			return nil, err
 		}
-		return &ready{root: root, gaps: []gap{{ID: "config", Message: cfgErr.Message}}}, nil
+		return &ready{root: root, gaps: []gap{{ID: "config", Message: cfgErr.Error()}}}, nil
 	}
-	graph := cfg.Graph
+	loaded, err := script.Load(ctx, filepath.Join(root, artifacts.Dir, "workflows"))
+	if err != nil {
+		return nil, &runenv.InputError{Message: err.Error()}
+	}
+	loaded.Workflow.Level = cfg.Level
+	for _, name := range slices.Sorted(maps.Keys(o.Data)) {
+		if err := loaded.Workflow.SetData(name, o.Data[name]); err != nil {
+			loaded.Close()
+			return nil, &runenv.InputError{Message: err.Error()}
+		}
+	}
+
+	skillPaths := slices.Clone(cfg.SkillPaths)
+	projectSkills := filepath.Join(root, artifacts.Dir, "skills")
+	if info, err := os.Stat(projectSkills); err == nil && info.IsDir() && !slices.Contains(skillPaths, projectSkills) {
+		skillPaths = append(skillPaths, projectSkills)
+	}
+	cfg.SkillPaths = skillPaths
+
 	// Claude Code называет цену сам, остальным драйверам её считает smith по каталогу.
-	if !o.Preflight && cfg.NeedsPrices() {
-		if graph, err = cfg.WithPrices(loadPrices(ctx, cfg.Prices)); err != nil {
+	if !o.Preflight && cfg.NeedsPrices(workflowRoutes(loaded.Workflow, cfg)) {
+		graph, err := cfg.WithPrices(loadPrices(ctx, cfg.Prices))
+		if err != nil {
+			loaded.Close()
 			return nil, err
 		}
+		cfg.Graph = graph
 	}
-	readiness := graph.Check(ctx, cfg.Routes(), env)
-	r := &ready{root: root, config: cfg, graph: graph, readiness: readiness, gaps: []gap{}}
-	seenGap := map[router.LeafGap]bool{}
-	seenWarn := map[router.LeafGap]bool{}
-	for _, route := range cfg.Routes() {
-		gaps, warnings := readiness.Route(route)
-		for _, g := range gaps {
-			if !seenGap[g] {
-				seenGap[g] = true
-				r.gaps = append(r.gaps, gap{ID: g.ID, Message: g.Leaf + ": " + g.Message})
-			}
-		}
-		for _, w := range warnings {
-			if !seenWarn[w] {
-				seenWarn[w] = true
-				logx.Logf("профиль «%s» не готов: %s", w.Leaf, w.Message)
-			}
-		}
+
+	var gaps []gap
+	library, libErr := skills.LoadLibrary(emptyFS{}, skillPaths)
+	if libErr != nil {
+		gaps = append(gaps, gap{ID: "skills", Message: libErr.Error()})
 	}
+
+	stageReady := stages.Check(ctx, loaded.Workflow, cfg, library, env)
+	gaps = append(gaps, stageReady.Gaps...)
+	notices := slices.Clone(stageReady.Notices)
 	if o.Input == "gitlab" {
-		r.gaps = append(r.gaps, gitlabGaps(o, env)...)
+		gaps = append(gaps, gitlabGaps(o, env)...)
 	}
-	library, err := stages.LoadLibrary(cfg.SkillPaths)
-	if err != nil {
-		r.gaps = append(r.gaps, gap{ID: "skills", Message: err.Error()})
-	} else {
-		r.library = library
-		if missing := library.Missing(cfg.SkillsInUse()); len(missing) > 0 {
-			paths := strings.Join(cfg.SkillPaths, ", ")
-			if paths == "" {
-				paths = "пусто"
-			}
-			r.gaps = append(r.gaps, gap{ID: "skills", Message: "скиллы не найдены в skillPaths (" + paths + "): " + strings.Join(missing, ", ")})
-		}
+	if gaps == nil {
+		gaps = []gap{}
 	}
-	return r, nil
+	if notices == nil {
+		notices = []gap{}
+	}
+	return &ready{
+		root:      root,
+		config:    cfg,
+		script:    loaded,
+		readiness: stageReady.Profiles,
+		library:   library,
+		gaps:      gaps,
+		notices:   notices,
+	}, nil
 }
 
 // loadPrices читает справочник цен LiteLLM с адреса http(s) или из файла source; nil — справочник не загружен.
@@ -148,25 +199,12 @@ func loadPrices(ctx context.Context, source string) prices.Catalog {
 	return catalog
 }
 
-func readTask(path string) (string, error) {
-	if path == "" {
-		return "", nil
-	}
-	abs, _ := filepath.Abs(path)
-	data, err := os.ReadFile(abs)
-	if err != nil {
-		return "", &runenv.InputError{Message: "--task " + path + ": файл не читается (" + err.Error() + ")"}
-	}
-	return strings.TrimSpace(string(data)), nil
-}
-
 type run struct {
 	ctx       context.Context
 	options   *Options
 	ready     *ready
 	env       *runenv.Env
-	artifacts *artifacts.Run
-	issue     string
+	artifacts *reviewartifacts.Run
 	stdout    io.Writer
 }
 
@@ -179,7 +217,7 @@ func (r *run) openRequest() (request, error) {
 }
 
 func (r *run) review() (bool, error) {
-	cfg, library := r.ready.config, r.ready.library
+	cfg, library, loaded := r.ready.config, r.ready.library, r.ready.script
 	req, err := r.openRequest()
 	if err != nil {
 		return false, err
@@ -218,67 +256,76 @@ func (r *run) review() (bool, error) {
 		return true, nil
 	}
 
-	m, err := materials.Gather(r.ctx, req, t.path, scope, r.issue, r.artifacts.SaveDiff)
+	m, err := materials.Gather(r.ctx, req, t.path, scope, r.artifacts.SaveDiff)
 	if err != nil {
 		return false, err
 	}
-	// Драйвер получает пакет как есть, а в артефакты ложится копия с вымаранными секретами.
-	r.artifacts.SavePrompt("общий пакет", m.SharedPack())
-	shared := filepath.Join(r.env.Tmp, "request-materials.md")
-	if err := os.WriteFile(shared, []byte(m.SharedPack()), 0o666); err != nil {
+	sharedDir := filepath.Join(r.env.Tmp, "shared")
+	if err := os.MkdirAll(sharedDir, 0o777); err != nil {
 		return false, err
 	}
 	if err := r.env.Wrapper(harness.Name, harness.Subcommand); err != nil {
 		return false, err
 	}
-	rt, err := r.env.Router(r.ready.graph, r.ready.readiness, library, cfg.SkillsInUse(), r.artifacts.Path)
+	rt, err := r.env.Router(cfg.Graph, r.ready.readiness, library, workflowSkills(loaded.Workflow), r.artifacts.Path)
 	if err != nil {
 		return false, err
 	}
-	outcome, err := stages.Run(&stages.Toolkit{Context: r.ctx, Artifacts: r.artifacts, Router: rt, Readiness: r.ready.readiness, Materials: m, Library: library,
-		Config: cfg, Shared: shared})
-	if err != nil {
-		return false, err
+	runner := &stages.Runner{
+		Artifacts: r.artifacts,
+		Router:    rt,
+		Readiness: r.ready.readiness,
+		Materials: m,
+		Library:   library,
+		Config:    cfg,
+		Commands:  loaded.Workflow.Commands,
+		SharedDir: sharedDir,
 	}
-	// Отменённые этапы — не итог ревью: ни результата, ни публикации.
-	if r.ctx.Err() != nil {
-		return false, r.ctx.Err()
-	}
+	wfReview := workflow.NewReview(loaded.Workflow, runner, r.artifacts.JournalDir())
 
-	if !outcome.OK() {
-		detail := "оценщик не отдал вердикт: неизвестна глубина разбора"
-		logx.Log("ревью не выполнено: " + detail)
-		if found := len(outcome.Journal.Surviving()); found > 0 {
-			logx.Logf("находок до срыва: %d, сохранены в журнале запуска", found)
-		}
-		f := report.Failure{Reason: "other", Detail: detail}
-		if outcome.Failure != nil {
-			f.Reason, f.ResetsAt = outcome.Failure.Reason, outcome.Failure.Outcome.ResetsAt
-		}
-		delivery.DeliverFailure(f, outcome.Records)
-		report.LogCost(r.artifacts.Path, outcome.Records, logx.SinceStart())
+	runErr := loaded.Run(wfReview, m)
+	outcome, outErr := wfReview.Outcome()
+	var scriptErr *script.Error
+	switch {
+	case r.ctx.Err() != nil:
+		return false, r.ctx.Err()
+	case errors.As(runErr, &scriptErr):
+		logx.Log("ревью не выполнено: " + runErr.Error())
+		delivery.DeliverFailure(report.FailureFor(runErr), wfReview.Attempts())
+		report.LogCost(r.artifacts.Path, wfReview.Attempts(), logx.SinceStart())
+		return false, nil
+	case runErr != nil:
+		return false, runErr
+	case outErr != nil:
+		logx.Log("ревью не выполнено: " + outErr.Error())
+		delivery.DeliverFailure(report.FailureFor(outErr), wfReview.Attempts())
+		report.LogCost(r.artifacts.Path, wfReview.Attempts(), logx.SinceStart())
 		return false, nil
 	}
 
-	review := &report.Review{Journal: outcome.Journal, Materials: m, Stages: outcome.Records, Done: outcome.Done, MarkSha: req.HeadSha(), ElapsedMs: logx.SinceStart(),
-		Scale: cfg.Scale}
-	unpublished, failures := delivery.Deliver(review)
-	for _, line := range review.Repeats() {
+	rep := &report.Review{
+		Outcome:   outcome,
+		Materials: m,
+		Stages:    wfReview.Attempts(),
+		MarkSha:   req.HeadSha(),
+		ElapsedMs: logx.SinceStart(),
+	}
+	unpublished, failures := delivery.Deliver(rep)
+	for _, line := range rep.Repeats() {
 		logx.Log(line)
 	}
-	for _, line := range report.CollectDropped(outcome.Journal.Findings) {
+	for _, line := range report.CollectDropped(wfReview.State().Findings) {
 		logx.Log(line)
 	}
-	shortfall := review.Shortfall(unpublished)
-	for _, notice := range shortfall.Notices {
+	for _, notice := range rep.Notices() {
 		logx.Log(notice)
 	}
-	for _, g := range shortfall.Gaps {
+	for _, g := range rep.Gaps(unpublished) {
 		logx.Log("ревью неполное: " + g)
 	}
-	report.LogCost(r.artifacts.Path, outcome.Records, logx.SinceStart())
-	// Сорванный этап — неполное ревью, даже если отчёт доставлен.
-	return len(failures) == 0 && shortfall.Failed == 0, nil
+	report.LogCost(r.artifacts.Path, wfReview.Attempts(), logx.SinceStart())
+	// Сорванный обязательный этап — неполное ревью, даже если отчёт доставлен.
+	return len(failures) == 0 && !outcome.Failed, nil
 }
 
 // Main — ревью или, с Preflight, только проверка окружения; factories — драйверы, которые может назвать конфиг.
@@ -292,29 +339,36 @@ func Main(ctx context.Context, options *Options, factories map[string]drivers.Fa
 	if err != nil {
 		return false, err
 	}
+	if rd.script != nil {
+		defer rd.script.Close()
+	}
 	// Пробел от проверки, сорванной сигналом, — не пробел окружения.
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
 	ok := len(rd.gaps) == 0
 	if options.Preflight {
+		gaps, notices := rd.gaps, rd.notices
+		if gaps == nil {
+			gaps = []gap{}
+		}
+		if notices == nil {
+			notices = []gap{}
+		}
 		enc := yaml.NewEncoder(stdout)
 		enc.SetIndent(2)
 		return ok, enc.Encode(struct {
 			Version int   `yaml:"version"`
 			OK      bool  `yaml:"ok"`
 			Gaps    []gap `yaml:"gaps"`
-		}{report.Version, ok, rd.gaps})
+			Notices []gap `yaml:"notices"`
+		}{report.Version, ok, gaps, notices})
 	}
 	if !ok {
 		return false, runenv.NotReady(rd.gaps)
 	}
 	logx.Log("конфиг: " + rd.config.Source)
-	issue, err := readTask(options.Task)
-	if err != nil {
-		return false, err
-	}
-	runArtifacts, err := artifacts.Open(rd.root, logx.StartedAt)
+	runArtifacts, err := reviewartifacts.Open(rd.root, logx.StartedAt)
 	if err != nil {
 		return false, err
 	}
@@ -336,7 +390,7 @@ func Main(ctx context.Context, options *Options, factories map[string]drivers.Fa
 		})
 	}
 	defer cleanUp()
-	ok, err = (&run{ctx: ctx, options: options, ready: rd, env: env, artifacts: runArtifacts, issue: issue, stdout: stdout}).review()
+	ok, err = (&run{ctx: ctx, options: options, ready: rd, env: env, artifacts: runArtifacts, stdout: stdout}).review()
 	cleanUp()
 	if err == nil && cleanErr != nil {
 		return false, cleanErr

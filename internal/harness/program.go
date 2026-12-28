@@ -335,8 +335,9 @@ func run(argv []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ctx := &Context{brief: brief, journal: domain.OpenJournal(brief.JournalDir, brief.Stage), cwd: cwd}
-	command, result, err := dispatch(argv, scaled(Commands, brief.Scale), ctx)
+	commands := allCommands(brief.Declared)
+	ctx := &Context{brief: brief, journal: domain.OpenJournal(brief.JournalDir, brief.Stage), cwd: cwd, commands: commands}
+	command, result, err := dispatch(argv, commands, ctx)
 	if err != nil {
 		return err
 	}

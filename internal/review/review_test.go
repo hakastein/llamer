@@ -3,7 +3,6 @@ package review_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hakastein/llamer/internal/domain"
-	"github.com/hakastein/llamer/internal/harness"
 	"github.com/hakastein/llamer/internal/review"
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/drivers"
@@ -55,6 +52,7 @@ type recordedDriver struct {
 	mu       sync.Mutex
 	settings drivers.Settings
 	cwds     []string
+	reason   string
 }
 
 func (d *recordedDriver) Run(_ context.Context, args drivers.Args, tel *agent.Telemetry) (*agent.Outcome, error) {
@@ -63,48 +61,14 @@ func (d *recordedDriver) Run(_ context.Context, args drivers.Args, tel *agent.Te
 	d.mu.Unlock()
 
 	tel.Accept(&agent.Event{Start: true})
-	brief := readBrief(args.Env)
-	j := domain.OpenJournal(brief.JournalDir, brief.Stage)
-	switch brief.Stage {
-	case "assess":
-		_ = j.Append(&domain.Assessment{
-			Meta:   domain.Meta{Stage: brief.Stage, Driver: brief.Driver},
-			Nature: "behavioral", Risk: "low", Level: 1, Reason: "ok",
-		})
-	default:
-		for _, cmd := range brief.Commands {
-			if cmd == "summary" {
-				_ = j.Append(&domain.Summary{
-					Meta: domain.Meta{Stage: brief.Stage, Driver: brief.Driver},
-					Text: "ok",
-				})
-				break
-			}
-		}
+	if d.reason != "" {
+		return &agent.Outcome{Reason: d.reason, Model: args.Model}, nil
 	}
 	return &agent.Outcome{OK: true, Model: args.Model, Effort: args.Effort}, nil
 }
 
 func (d *recordedDriver) Limits(context.Context, string) (*agent.Limits, error) {
 	return nil, nil
-}
-
-func readBrief(env []string) *harness.Brief {
-	prefix := harness.BriefEnv + "="
-	for _, kv := range env {
-		if p, ok := strings.CutPrefix(kv, prefix); ok {
-			data, err := os.ReadFile(p)
-			if err != nil {
-				panic(err)
-			}
-			var b harness.Brief
-			if err := json.Unmarshal(data, &b); err != nil {
-				panic(err)
-			}
-			return &b
-		}
-	}
-	panic("brief env missing")
 }
 
 func fakeFactories() (map[string]drivers.Factory, map[string]*recordedDriver) {
@@ -127,12 +91,12 @@ func fakeFactories() (map[string]drivers.Factory, map[string]*recordedDriver) {
 }
 
 // makeFeatureRepo — ветка feature от main с чужой правкой на main, незакоммиченной правкой и неотслеживаемым файлом.
-func makeFeatureRepo(t *testing.T, cfgJSON string) string {
+func makeFeatureRepo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	runGit(t, root, "init", "-q", "-b", "main")
 	writeFile(t, root, "src/Order.php", "<?php\n\nfunction total() {\n    return 1;\n}\n")
-	writeFile(t, root, ".llamer.json", cfgJSON)
+	require.NoError(t, os.CopyFS(root, os.DirFS("testdata/project")))
 	runGit(t, root, "add", "-A")
 	runGit(t, root, "commit", "-q", "-m", "base")
 
@@ -162,34 +126,43 @@ func artifactsPathOf(t *testing.T, yamlOut string) string {
 	return doc.Artifacts
 }
 
-const minimalClaudeV3 = `{"version": 3, "driver": "claude-1", "drivers": {"claude-1": {"type": "claude"}}}`
+func runReview(t *testing.T, o *review.Options, factories map[string]drivers.Factory) (bool, string) {
+	t.Helper()
+	var stdout bytes.Buffer
+	ok, err := review.Main(t.Context(), o, factories, &stdout)
+	require.NoError(t, err)
+	return ok, stdout.String()
+}
 
 func TestWorktreeSnapshotAndExcludesForeign(t *testing.T) {
 	isolateGit(t)
-	root := makeFeatureRepo(t, minimalClaudeV3)
+	root := makeFeatureRepo(t)
+	writeFile(t, root, ".llamer/workflows/fresh.js", "")
+	writeFile(t, root, ".llamer/skills/fresh/SKILL.md", "---\nname: fresh\n---\n")
 	before := runGit(t, root, "status", "--porcelain")
 	t.Chdir(root)
 
 	factories, _ := fakeFactories()
-	var stdout bytes.Buffer
-	ok, err := review.Main(context.Background(), &review.Options{
+	ok, out := runReview(t, &review.Options{
 		Input: "revisions", Head: "worktree", Exclude: []string{"main"},
-	}, factories, &stdout)
-	require.NoError(t, err)
+	}, factories)
 	assert.True(t, ok)
 
-	diffBytes, err := os.ReadFile(filepath.Join(artifactsPathOf(t, stdout.String()), "task.diff"))
+	diffBytes, err := os.ReadFile(filepath.Join(artifactsPathOf(t, out), "task.diff"))
 	require.NoError(t, err)
 	diff := string(diffBytes)
 	assert.Contains(t, diff, "return 3;")
 	assert.Contains(t, diff, "b/src/Fresh.php")
 	assert.NotContains(t, diff, "Foreign.php")
+	assert.Contains(t, diff, "b/.llamer/workflows/fresh.js")
+	assert.Contains(t, diff, "b/.llamer/skills/fresh/SKILL.md")
+	assert.NotContains(t, diff, ".llamer/.gitignore")
 	assert.Equal(t, before, runGit(t, root, "status", "--porcelain"))
 }
 
 func TestWorktreeSnapshotSeesRacyEdit(t *testing.T) {
 	isolateGit(t)
-	root := makeFeatureRepo(t, minimalClaudeV3)
+	root := makeFeatureRepo(t)
 	file := filepath.Join(root, "src/Order.php")
 	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	runGit(t, root, "config", "core.trustctime", "false")
@@ -202,21 +175,19 @@ func TestWorktreeSnapshotSeesRacyEdit(t *testing.T) {
 	t.Chdir(root)
 
 	factories, _ := fakeFactories()
-	var stdout bytes.Buffer
-	ok, err := review.Main(context.Background(), &review.Options{
+	ok, out := runReview(t, &review.Options{
 		Input: "revisions", Head: "worktree", Exclude: []string{"main"},
-	}, factories, &stdout)
-	require.NoError(t, err)
+	}, factories)
 	assert.True(t, ok)
 
-	diffBytes, err := os.ReadFile(filepath.Join(artifactsPathOf(t, stdout.String()), "task.diff"))
+	diffBytes, err := os.ReadFile(filepath.Join(artifactsPathOf(t, out), "task.diff"))
 	require.NoError(t, err)
 	assert.Contains(t, string(diffBytes), "return 5;")
 }
 
 func TestIndexHeadSnapshot(t *testing.T) {
 	isolateGit(t)
-	root := makeFeatureRepo(t, minimalClaudeV3)
+	root := makeFeatureRepo(t)
 	runGit(t, root, "add", "src/Fresh.php")
 	indexBefore, err := os.ReadFile(filepath.Join(root, ".git/index"))
 	require.NoError(t, err)
@@ -224,14 +195,12 @@ func TestIndexHeadSnapshot(t *testing.T) {
 	t.Chdir(root)
 
 	factories, _ := fakeFactories()
-	var stdout bytes.Buffer
-	ok, err := review.Main(context.Background(), &review.Options{
+	ok, out := runReview(t, &review.Options{
 		Input: "revisions", Base: "HEAD", Head: "index",
-	}, factories, &stdout)
-	require.NoError(t, err)
+	}, factories)
 	assert.True(t, ok)
 
-	diffBytes, err := os.ReadFile(filepath.Join(artifactsPathOf(t, stdout.String()), "task.diff"))
+	diffBytes, err := os.ReadFile(filepath.Join(artifactsPathOf(t, out), "task.diff"))
 	require.NoError(t, err)
 	diff := string(diffBytes)
 	assert.Contains(t, diff, "b/src/Fresh.php")
@@ -245,7 +214,7 @@ func TestIndexHeadSnapshot(t *testing.T) {
 
 func TestRevisionsHeadInSeparateTree(t *testing.T) {
 	isolateGit(t)
-	root := makeFeatureRepo(t, minimalClaudeV3)
+	root := makeFeatureRepo(t)
 	runGit(t, root, "add", "-A")
 	runGit(t, root, "commit", "-q", "-m", "finish")
 	head := runGit(t, root, "rev-parse", "HEAD")
@@ -257,11 +226,9 @@ func TestRevisionsHeadInSeparateTree(t *testing.T) {
 	require.NoError(t, err)
 
 	factories, rec := fakeFactories()
-	var stdout bytes.Buffer
-	ok, err := review.Main(context.Background(), &review.Options{
+	ok, _ := runReview(t, &review.Options{
 		Input: "revisions", Base: base, Head: head,
-	}, factories, &stdout)
-	require.NoError(t, err)
+	}, factories)
 	assert.True(t, ok)
 
 	require.NotEmpty(t, rec["claude"].cwds)
@@ -274,203 +241,61 @@ func TestRevisionsHeadInSeparateTree(t *testing.T) {
 
 func TestPricesLoadedOnlyForNonClaudeDrivers(t *testing.T) {
 	isolateGit(t)
-	litellm, err := filepath.Abs("testdata/litellm.json")
+	dir, err := filepath.Abs("testdata/prices")
 	require.NoError(t, err)
-
-	// Codex под произвольным именем профиля с локальным файлом цен → справочник доходит в Settings.Prices.
-	t.Run("codex loads local prices", func(t *testing.T) {
-		cfg, err := json.Marshal(map[string]any{
-			"version": 3,
-			"driver":  "codex-1",
-			"drivers": map[string]any{"codex-1": map[string]any{"type": "codex"}},
-			"prices":  litellm,
+	for name, c := range map[string]struct {
+		driver string
+		loaded bool
+	}{
+		"codex.json":   {driver: "codex", loaded: true},
+		"claude.json":  {driver: "claude"},
+		"missing.json": {driver: "codex"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(makeFeatureRepo(t))
+			factories, rec := fakeFactories()
+			ok, _ := runReview(t, &review.Options{Input: "revisions", Head: "worktree", Exclude: []string{"main"},
+				Config: filepath.Join(dir, name)}, factories)
+			assert.True(t, ok)
+			assert.NotEmpty(t, rec[c.driver].cwds)
+			assert.Equal(t, c.loaded, len(rec[c.driver].settings.Prices) > 0)
 		})
-		require.NoError(t, err)
-		root := makeFeatureRepo(t, string(cfg))
-		t.Chdir(root)
-
-		factories, rec := fakeFactories()
-		var stdout bytes.Buffer
-		ok, err := review.Main(context.Background(), &review.Options{
-			Input: "revisions", Head: "worktree", Exclude: []string{"main"},
-		}, factories, &stdout)
-		require.NoError(t, err)
-		assert.True(t, ok)
-		assert.NotEmpty(t, rec["codex"].settings.Prices)
-	})
-
-	// Маршрут только из профилей типа claude с любыми именами → справочник цен не грузится.
-	t.Run("claude profiles skip prices", func(t *testing.T) {
-		cfg, err := json.Marshal(map[string]any{
-			"version": 3,
-			"driver":  "pool",
-			"drivers": map[string]any{
-				"claude-1": map[string]any{"type": "claude"},
-				"claude-2": map[string]any{"type": "claude"},
-				"pool":     map[string]any{"type": "fallback", "candidates": []string{"claude-1", "claude-2"}},
-			},
-			"prices": litellm,
-		})
-		require.NoError(t, err)
-		root := makeFeatureRepo(t, string(cfg))
-		t.Chdir(root)
-
-		factories, rec := fakeFactories()
-		var stdout bytes.Buffer
-		ok, err := review.Main(context.Background(), &review.Options{
-			Input: "revisions", Head: "worktree", Exclude: []string{"main"},
-		}, factories, &stdout)
-		require.NoError(t, err)
-		assert.True(t, ok)
-		assert.Nil(t, rec["claude"].settings.Prices)
-	})
-
-	// Сбой загрузки цен не роняет запуск: каталог nil, Main завершается успешно.
-	t.Run("missing prices file keeps run going", func(t *testing.T) {
-		missing := filepath.Join(t.TempDir(), "no-such-prices.json")
-		cfg, err := json.Marshal(map[string]any{
-			"version": 3,
-			"driver":  "codex-1",
-			"drivers": map[string]any{"codex-1": map[string]any{"type": "codex"}},
-			"prices":  missing,
-		})
-		require.NoError(t, err)
-		root := makeFeatureRepo(t, string(cfg))
-		t.Chdir(root)
-
-		factories, rec := fakeFactories()
-		var stdout bytes.Buffer
-		ok, err := review.Main(context.Background(), &review.Options{
-			Input: "revisions", Head: "worktree", Exclude: []string{"main"},
-		}, factories, &stdout)
-		require.NoError(t, err)
-		assert.True(t, ok)
-		assert.Nil(t, rec["codex"].settings.Prices)
-	})
+	}
 }
 
-func TestPreflightPartialAndMissingEnv(t *testing.T) {
+func TestIncompleteReview(t *testing.T) {
 	isolateGit(t)
+	t.Chdir(makeFeatureRepo(t))
+	factories, rec := fakeFactories()
+	rec["claude"].reason = "died"
+	ok, out := runReview(t, &review.Options{Input: "revisions", Head: "worktree", Exclude: []string{"main"}}, factories)
+	assert.False(t, ok)
+	var doc struct {
+		OK   bool     `yaml:"ok"`
+		Gaps []string `yaml:"gaps"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(out), &doc))
+	assert.True(t, doc.OK)
+	assert.Len(t, doc.Gaps, 1)
+}
 
-	// Неготовый лист с незаданной переменной входа → preflight ok=false, пробел config-env.
-	t.Run("missing env leaf fails preflight", func(t *testing.T) {
-		cfg := `{"version":3,"driver":"ci","drivers":{"ci":{"type":"claude","env":{"CLAUDE_CONFIG_DIR":"${NO_SUCH_DIR}"}}}}`
-		root := makeFeatureRepo(t, cfg)
-		t.Chdir(root)
-
-		factories, _ := fakeFactories()
-		var stdout bytes.Buffer
-		ok, err := review.Main(context.Background(), &review.Options{
-			Input: "revisions", Head: "worktree", Exclude: []string{"main"}, Preflight: true,
-		}, factories, &stdout)
-		require.NoError(t, err)
-		assert.False(t, ok)
-
-		var doc struct {
-			OK   bool `yaml:"ok"`
-			Gaps []struct {
-				ID      string `yaml:"id"`
-				Message string `yaml:"message"`
-			} `yaml:"gaps"`
-		}
-		require.NoError(t, yaml.Unmarshal(stdout.Bytes(), &doc))
-		assert.False(t, doc.OK)
-		require.Len(t, doc.Gaps, 1)
-		assert.Equal(t, "config-env", doc.Gaps[0].ID)
-		assert.True(t, strings.HasPrefix(doc.Gaps[0].Message, "ci:"))
-	})
-
-	// balance из неготового и готового листа → preflight ok=true, пробелов в YAML нет.
-	t.Run("balance with one ready leaf passes preflight", func(t *testing.T) {
-		cfg := `{
-			"version": 3,
-			"driver": "pool",
-			"drivers": {
-				"ci": {"type": "claude", "env": {"CLAUDE_CONFIG_DIR": "${NO_SUCH_DIR}"}},
-				"local": {"type": "claude"},
-				"pool": {"type": "balance", "candidates": ["ci", "local"]}
-			}
-		}`
-		root := makeFeatureRepo(t, cfg)
-		t.Chdir(root)
-
-		factories, _ := fakeFactories()
-		var stdout bytes.Buffer
-		ok, err := review.Main(context.Background(), &review.Options{
-			Input: "revisions", Head: "worktree", Exclude: []string{"main"}, Preflight: true,
-		}, factories, &stdout)
-		require.NoError(t, err)
-		assert.True(t, ok)
-
-		var doc struct {
-			OK   bool          `yaml:"ok"`
-			Gaps []drivers.Gap `yaml:"gaps"`
-		}
-		require.NoError(t, yaml.Unmarshal(stdout.Bytes(), &doc))
-		assert.True(t, doc.OK)
-		assert.Empty(t, doc.Gaps)
-	})
-
-	// parallel с неготовой веткой: при require=any preflight ok=true и запуск даёт notice,
-	// при require=all preflight ok=false с пробелом config-env.
-	t.Run("parallel unready branch any vs all", func(t *testing.T) {
-		cfgAny := `{
-			"version": 3,
-			"driver": "ok",
-			"drivers": {
-				"ok": {"type": "claude"},
-				"bad": {"type": "codex", "env": {"CODEX_HOME": "${NO_SUCH_CODEX}"}},
-				"dual": {"type": "parallel", "candidates": ["ok", "bad"], "require": "any"}
-			},
-			"stages": {"logic": {"driver": "dual"}}
-		}`
-		root := makeFeatureRepo(t, cfgAny)
-		t.Chdir(root)
-
-		factories, rec := fakeFactories()
-		var preOut bytes.Buffer
-		ok, err := review.Main(context.Background(), &review.Options{
-			Input: "revisions", Head: "worktree", Exclude: []string{"main"}, Preflight: true,
-		}, factories, &preOut)
-		require.NoError(t, err)
-		assert.True(t, ok)
-
-		var runOut bytes.Buffer
-		ok, err = review.Main(context.Background(), &review.Options{
-			Input: "revisions", Head: "worktree", Exclude: []string{"main"},
-		}, factories, &runOut)
-		require.NoError(t, err)
-		assert.True(t, ok)
-		assert.Empty(t, rec["codex"].cwds)
-
-		var res struct {
-			OK      bool     `yaml:"ok"`
-			Gaps    []string `yaml:"gaps"`
-			Notices []string `yaml:"notices"`
-		}
-		require.NoError(t, yaml.Unmarshal(runOut.Bytes(), &res))
-		assert.True(t, res.OK)
-		assert.Empty(t, res.Gaps)
-		assert.Len(t, res.Notices, 1)
-
-		cfgAll := strings.Replace(cfgAny, `"require": "any"`, `"require": "all"`, 1)
-		writeFile(t, root, ".llamer.json", cfgAll)
-		var allOut bytes.Buffer
-		ok, err = review.Main(context.Background(), &review.Options{
-			Input: "revisions", Head: "worktree", Exclude: []string{"main"}, Preflight: true,
-		}, factories, &allOut)
-		require.NoError(t, err)
-		assert.False(t, ok)
-
-		var allDoc struct {
-			OK   bool `yaml:"ok"`
-			Gaps []struct {
-				ID string `yaml:"id"`
-			} `yaml:"gaps"`
-		}
-		require.NoError(t, yaml.Unmarshal(allOut.Bytes(), &allDoc))
-		assert.False(t, allDoc.OK)
-		require.Len(t, allDoc.Gaps, 1)
-		assert.Equal(t, "config-env", allDoc.Gaps[0].ID)
-	})
+func TestFailedReview(t *testing.T) {
+	isolateGit(t)
+	failing, err := os.ReadFile("testdata/failing.js")
+	require.NoError(t, err)
+	root := makeFeatureRepo(t)
+	writeFile(t, root, ".llamer/workflows/review.js", string(failing))
+	t.Chdir(root)
+	factories, _ := fakeFactories()
+	ok, out := runReview(t, &review.Options{Input: "revisions", Head: "worktree", Exclude: []string{"main"}}, factories)
+	assert.False(t, ok)
+	var doc struct {
+		OK      bool `yaml:"ok"`
+		Failure struct {
+			Reason string `yaml:"reason"`
+		} `yaml:"failure"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(out), &doc))
+	assert.False(t, doc.OK)
+	assert.Equal(t, "script", doc.Failure.Reason)
 }

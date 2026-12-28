@@ -19,11 +19,6 @@ import (
 // DiffWidths — ширины контекста диффа пакета, от широкой к узкой.
 var DiffWidths = []int{10, 6, 3, 0}
 
-// Остаток пакета под задачу и треды.
-const packReserve = 60_000
-
-var diffBudget = PackLimit - packReserve
-
 // Fitted — дифф пакета: текст, ширина контекста, свёрнутые удалённые файлы.
 type Fitted struct {
 	Text          string
@@ -186,25 +181,10 @@ func PlanReviewScope(ctx context.Context, request Request, tree string, sinceLas
 	return &Scope{RequestDiff: requestDiff, Task: task, Diff: task.Diff, NothingOwn: task.Diff.IsEmpty()}, nil
 }
 
-// Gather — пакет контекста и материалы этапов. saveDiff кладёт дифф в артефакты запуска.
-func Gather(ctx context.Context, request Request, tree string, scope *Scope, issue string, saveDiff func(name, text string) (string, error)) (*Materials, error) {
-	if issue != "" {
-		logx.Logf("текст задачи: %d символов", chars(issue))
-	}
+// Gather — материалы этапов. saveDiff кладёт дифф в артефакты запуска.
+func Gather(ctx context.Context, request Request, tree string, scope *Scope, saveDiff func(name, text string) (string, error)) (*Materials, error) {
 	diff := scope.Diff
-	signals, err := CollectRiskSignals(ctx, diff)
-	if err != nil {
-		return nil, err
-	}
-	logx.Logf("размер изменений: %d файлов, %d изменённых строк", signals.Files, signals.ChangedLines)
-	fitted, err := WidestFittingDiff(ctx, diff, diffBudget)
-	if err != nil {
-		return nil, err
-	}
-	if fitted.Folded > 0 {
-		logx.Logf("удалённые файлы свёрнуты в заглушки: %d, сэкономлено %d символов", fitted.Folded, fitted.Saved)
-	}
-	logx.Logf("дифф в пакет: %d символов, контекст %d строк", chars(fitted.Text), fitted.Context)
+	logx.Logf("размер изменений: %d файлов, %d изменённых строк", len(diff.Files), diff.ChangedLineCount())
 	threads := collectThreads(request)
 	if src := scope.RequestDiff.SourceText; src != nil && *src != "" {
 		if _, err := saveDiff("request", *src); err != nil {
@@ -226,13 +206,10 @@ func Gather(ctx context.Context, request Request, tree string, scope *Scope, iss
 	if err != nil {
 		return nil, err
 	}
-	m := &Materials{
-		Diff: diff, Signals: signals, Issue: issue, Threads: threads, RequestDiff: scope.RequestDiff, Task: scope.Task,
+	return &Materials{
+		Diff: diff, Threads: threads, RequestDiff: scope.RequestDiff, Task: scope.Task,
 		TaskAnchors: anchors, DiffPath: diffPath, Cwd: tree,
-		pack: NewPack(fitted.Text, fitted.Folded, issue, threads),
-	}
-	logx.Logf("пакет контекста: общая часть %d символов, часть этапа %d", chars(m.SharedPack()), chars(m.RenderPack(true)))
-	return m, nil
+	}, nil
 }
 
 // TaskChangesError — изменения задачи вычислить не удалось: ревью без них не запускается.

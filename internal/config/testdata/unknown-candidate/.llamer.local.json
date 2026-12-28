@@ -1,0 +1,5 @@
+{
+  "drivers": {
+    "pool": { "type": "fallback", "candidates": ["absent"] }
+  }
+}

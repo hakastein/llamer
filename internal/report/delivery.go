@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	Version    = 3
+	Version    = 4
 	ReportFile = "report.md"
 	ResultFile = "result.yaml"
 )
@@ -43,8 +43,9 @@ var failureTexts = map[string]string{
 		" Записанные находки сохранены в артефактах запуска. Перезапустите ревью.",
 	"died": "Ревью не выполнено: процесс этапа завершился без результата." +
 		" Записанные находки сохранены в артефактах запуска. Перезапустите ревью.",
-	"scope": "Ревью не выполнено: не удалось отделить изменения задачи от чужих.",
-	"other": "Ревью не выполнено из-за внутренней ошибки.",
+	"scope":  "Ревью не выполнено: не удалось отделить изменения задачи от чужих.",
+	"script": "Ревью не выполнено: ошибка в скрипте процесса.",
+	"other":  "Ревью не выполнено из-за внутренней ошибки.",
 }
 
 func FailureComment(f Failure) string {
@@ -96,9 +97,8 @@ type (
 		header          `yaml:",inline"`
 		OK              bool                     `yaml:"ok"`
 		Base            string                   `yaml:"base"`
-		Assessment      *assessmentResult        `yaml:"assessment"`
 		Findings        []findingResult          `yaml:"findings"`
-		Summaries       []summaryResult          `yaml:"summaries"`
+		Comments        []string                 `yaml:"comments"`
 		ResolvedThreads []resolvedResult         `yaml:"resolvedThreads"`
 		Gaps            []string                 `yaml:"gaps"`
 		Notices         []string                 `yaml:"notices"`
@@ -119,12 +119,6 @@ type (
 		Limits   map[string]*agent.Limits `yaml:"limits"`
 		places   `yaml:",inline"`
 	}
-	assessmentResult struct {
-		Nature string `yaml:"nature"`
-		Risk   string `yaml:"risk"`
-		Level  int    `yaml:"level"`
-		Reason string `yaml:"reason"`
-	}
 	findingResult struct {
 		ID             int              `yaml:"id"`
 		Stage          string           `yaml:"stage"`
@@ -140,25 +134,23 @@ type (
 		Related        []domain.Related `yaml:"related"`
 		Trace          *string          `yaml:"trace"`
 	}
-	summaryResult struct {
-		Stage string `yaml:"stage"`
-		Text  string `yaml:"text"`
-	}
 	resolvedResult struct {
 		ID     string `yaml:"id"`
 		Reason string `yaml:"reason"`
 		Place  string `yaml:"place"`
 	}
 	// stageResult — что этап стоил и как продолжить его сессию: команда, к которой дописывают вопрос в кавычках.
+	// У объявленного, но не запускавшегося этапа launched: false и остальные поля null.
 	stageResult struct {
-		Name   string   `yaml:"name"`
-		Driver string   `yaml:"driver"`
-		Model  string   `yaml:"model"`
-		Effort *string  `yaml:"effort"`
-		OK     bool     `yaml:"ok"`
-		Reason *string  `yaml:"reason,omitempty"`
-		USD    *float64 `yaml:"usd"`
-		Resume *string  `yaml:"resume"`
+		Name     string   `yaml:"name"`
+		Launched bool     `yaml:"launched"`
+		Driver   *string  `yaml:"driver"`
+		Model    *string  `yaml:"model"`
+		Effort   *string  `yaml:"effort"`
+		OK       *bool    `yaml:"ok"`
+		Reason   *string  `yaml:"reason,omitempty"`
+		USD      *float64 `yaml:"usd"`
+		Resume   *string  `yaml:"resume"`
 	}
 )
 
@@ -169,12 +161,29 @@ func optional(s string) *string {
 	return &s
 }
 
-// stageResults — этапы в каждом результате ревью, даже если они не поднимались.
-func stageResults(stages []*cost.Stage) []stageResult {
+func stringPtr(s string) *string { return &s }
+
+func boolPtr(b bool) *bool { return &b }
+
+// stageResults — попытки запусков и объявленные этапы, которые не запускались.
+func stageResults(stages []*cost.Stage, notLaunched []string) []stageResult {
 	out := []stageResult{}
 	for _, s := range stages {
 		o := s.Outcome
-		out = append(out, stageResult{Name: s.Name, Driver: s.Driver, Model: o.Model, Effort: optional(o.Effort), OK: s.OK, Reason: optional(s.Reason), USD: o.Cost, Resume: optional(o.Resume)})
+		out = append(out, stageResult{
+			Name:     s.Name,
+			Launched: true,
+			Driver:   stringPtr(s.Driver),
+			Model:    stringPtr(o.Model),
+			Effort:   optional(o.Effort),
+			OK:       boolPtr(s.OK),
+			Reason:   optional(s.Reason),
+			USD:      o.Cost,
+			Resume:   optional(o.Resume),
+		})
+	}
+	for _, name := range notLaunched {
+		out = append(out, stageResult{Name: name, Launched: false})
 	}
 	return out
 }
@@ -250,11 +259,17 @@ func must(err error) {
 }
 
 func (d *ReportDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
-	findings, assessment := r.Findings(), r.Assessment()
-	shortfall := r.Shortfall(nil)
+	findings := r.Findings()
+	gaps := r.Gaps(nil)
+	notices := r.Notices()
 	parts := []string{d.title(), "База `" + git.Short(r.BaseSha()) + "`, голова `" + git.Short(d.Request.HeadSha()) + "`. Артефакты запуска: " + d.Artifacts.Path}
-	if note := r.RiskNote(); note != "" {
-		parts = append(parts, "## Заметка о рисках\n\n"+note)
+	if r.Materials != nil && r.Materials.Task != nil {
+		parts = append(parts, ScopeBlock(r.Materials.Task))
+	}
+	for _, c := range r.Outcome.Comments {
+		if !c.AfterFindings && strings.TrimSpace(c.Text) != "" {
+			parts = append(parts, c.Text)
+		}
 	}
 	if len(findings) > 0 {
 		blocks := make([]string, len(findings))
@@ -265,7 +280,7 @@ func (d *ReportDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
 	} else {
 		parts = append(parts, "## Находок нет")
 	}
-	resolved := r.Journal.Resolved
+	resolved := r.Outcome.Resolved
 	if len(resolved) > 0 {
 		lines := make([]string, len(resolved))
 		for i, t := range resolved {
@@ -273,11 +288,13 @@ func (d *ReportDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
 		}
 		parts = append(parts, "## Снятые треды\n\n"+strings.Join(lines, "\n"))
 	}
-	if summary := r.Summary(nil); summary != "" {
-		parts = append(parts, "## Сводка\n\n"+summary)
+	for _, c := range r.Outcome.Comments {
+		if c.AfterFindings && strings.TrimSpace(c.Text) != "" {
+			parts = append(parts, c.Text)
+		}
 	}
-	if len(shortfall.Gaps) > 0 {
-		parts = append(parts, "## Ревью неполное\n\n"+bulleted(shortfall.Gaps))
+	if len(gaps) > 0 {
+		parts = append(parts, "## Ревью неполное\n\n"+bulleted(gaps))
 	}
 	var sessions []string
 	for _, s := range r.Stages {
@@ -291,17 +308,28 @@ func (d *ReportDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
 	if len(r.Stages) > 0 {
 		parts = append(parts, "## Цена\n\n```\n"+table(r.Stages, r.ElapsedMs)+"\n```")
 	}
-	result := reviewResult{OK: true, Base: r.BaseSha(), Findings: []findingResult{}, Summaries: []summaryResult{}, ResolvedThreads: []resolvedResult{},
-		Gaps: shortfall.Gaps, Notices: shortfall.Notices, Cost: cost.Summarize(r.Stages), Limits: cost.DriverLimits(r.Stages), Stages: stageResults(r.Stages)}
-	if assessment != nil {
-		result.Assessment = &assessmentResult{assessment.Nature, assessment.Risk, assessment.Level, assessment.Reason}
+	comments := make([]string, 0, len(r.Outcome.Comments))
+	for _, c := range r.Outcome.Comments {
+		comments = append(comments, c.Text)
+	}
+	result := reviewResult{
+		OK:              true,
+		Base:            r.BaseSha(),
+		Findings:        []findingResult{},
+		Comments:        comments,
+		ResolvedThreads: []resolvedResult{},
+		Gaps:            gaps,
+		Notices:         notices,
+		Cost:            cost.Summarize(r.Stages),
+		Limits:          cost.DriverLimits(r.Stages),
+		Stages:          stageResults(r.Stages, r.Outcome.NotLaunched),
 	}
 	for _, f := range findings {
-		result.Findings = append(result.Findings, findingResult{ID: f.ID, Stage: f.Stage, Driver: f.Driver, File: f.File, Line: f.Line, LineEnd: f.LineEnd,
-			Deleted: f.Deleted, Severity: f.Severity, SeverityReason: f.SeverityReason, Text: f.Text, Suggestion: f.Suggestion, Related: f.Related, Trace: f.Trace})
-	}
-	for _, s := range r.Journal.Summaries {
-		result.Summaries = append(result.Summaries, summaryResult{s.Stage, s.Text})
+		result.Findings = append(result.Findings, findingResult{
+			ID: f.ID, Stage: f.Stage, Driver: f.Driver, File: f.File, Line: f.Line, LineEnd: f.LineEnd,
+			Deleted: f.Deleted, Severity: f.Severity, SeverityReason: f.SeverityReason, Text: f.Text,
+			Suggestion: f.Suggestion, Related: f.Related, Trace: f.Trace,
+		})
 	}
 	for _, t := range resolved {
 		result.ResolvedThreads = append(result.ResolvedThreads, resolvedResult{t.ID, t.Reason, t.Place})
@@ -315,9 +343,20 @@ func (d *ReportDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
 
 func (d *ReportDelivery) DeliverNothingOwn(task *materials.TaskChanges, _ string) []string {
 	must(d.emit(strings.Join([]string{d.title(), NothingOwnText(task), ScopeBlock(task)}, "\n\n"), func(h header, p places) any {
-		return reviewResult{header: h, OK: true, Base: task.BaseSha, Findings: []findingResult{}, Summaries: []summaryResult{},
-			ResolvedThreads: []resolvedResult{}, Gaps: []string{}, Notices: []string{}, Cost: cost.Summarize(nil),
-			Limits: map[string]*agent.Limits{}, Stages: []stageResult{}, places: p}
+		return reviewResult{
+			header:          h,
+			OK:              true,
+			Base:            task.BaseSha,
+			Findings:        []findingResult{},
+			Comments:        []string{},
+			ResolvedThreads: []resolvedResult{},
+			Gaps:            []string{},
+			Notices:         []string{},
+			Cost:            cost.Summarize(nil),
+			Limits:          map[string]*agent.Limits{},
+			Stages:          []stageResult{},
+			places:          p,
+		}
 	}))
 	return nil
 }
@@ -348,7 +387,7 @@ func bulleted(lines []string) string {
 }
 
 // GitlabDelivery — `--publish gitlab`: единственный, кто знает порядок
-// обращений к GitLab — заметка о рисках, закрытие тредов, треды находок, сводка, статус.
+// обращений к GitLab — заметки до публикации, закрытие тредов, треды находок, заметки после, статус.
 type GitlabDelivery struct {
 	MR      *gitlab.MergeRequest
 	RunPath string
@@ -436,17 +475,26 @@ func (d *GitlabDelivery) postFinding(f *domain.Finding, r *Review) bool {
 	return true
 }
 
-func (d *GitlabDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
-	if note := r.RiskNote(); note != "" {
-		d.attempt("заметку о рисках опубликовать не удалось", func() error {
-			if err := d.MR.PostNote(AssessmentMarker + "\n" + note); err != nil {
-				return err
-			}
-			logx.Log("заметка о рисках опубликована")
-			return nil
-		})
+func (d *GitlabDelivery) postComment(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
 	}
-	for _, t := range r.Journal.Resolved {
+	d.attempt("заметку опубликовать не удалось", func() error {
+		if err := d.MR.PostNote(gitlab.CommentMarker + "\n" + text); err != nil {
+			return err
+		}
+		logx.Log("заметка опубликована")
+		return nil
+	})
+}
+
+func (d *GitlabDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
+	for _, c := range r.Outcome.Comments {
+		if !c.AfterFindings {
+			d.postComment(c.Text)
+		}
+	}
+	for _, t := range r.Outcome.Resolved {
 		p := place(t)
 		d.attempt("тред "+p+" закрыть не удалось", func() error {
 			if err := d.MR.ResolveDiscussion(t.ID); err != nil {
@@ -462,14 +510,10 @@ func (d *GitlabDelivery) Deliver(r *Review) ([]*domain.Finding, []string) {
 			unpublished = append(unpublished, f)
 		}
 	}
-	if summary := r.Summary(unpublished); summary != "" {
-		d.attempt("сводку опубликовать не удалось", func() error {
-			if err := d.MR.PostNote(gitlab.WithRevisionMark(summary, r.MarkSha)); err != nil {
-				return err
-			}
-			logx.Log("опубликована сводка")
-			return nil
-		})
+	for _, c := range r.Outcome.Comments {
+		if c.AfterFindings {
+			d.postComment(c.Text)
+		}
 	}
 	d.attempt("статус опубликовать не удалось", func() error { return d.MR.PostNote(r.Status(unpublished)) })
 	return unpublished, d.failed

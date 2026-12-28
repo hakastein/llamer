@@ -60,18 +60,17 @@ func ParseRelated(s string) []Related {
 	return out
 }
 
-// Finding — находка: событие записи и то, что с ней сделали дедупликация и скептик.
+// Finding — находка: событие записи и её правки, вердикт и пометка повтора.
 type Finding struct {
 	FindingEvent
 	ID int
 
-	// `refuted: false` одинаков у проверенной находки и у той, до которой
-	// скептик не дошёл: эти два случая разводит Verdicted.
+	// `refuted: false` одинаков у проверенной находки и у той, которую
+	// никто не проверял: эти два случая разводит Verdicted.
 	Verdicted    bool
 	Refuted      bool
 	RefuteReason string
-	// Помеченный повтор не публикуется, но из журнала не пропадает: иначе
-	// перекос дедупликатора в сторону лишней резки не заметить.
+	// Повтор только помечаем и оставляем в журнале, чтобы заметить, если повторами помечено лишнее.
 	DuplicateOf     int
 	DuplicateReason string
 }
@@ -81,10 +80,6 @@ func (f *FindingEvent) At() string { return fmt.Sprintf("%s:%d-%d", f.File, f.Li
 func (f *Finding) Key() string { return f.At() + "\n" + f.Text }
 
 func (f *FindingEvent) Span() int { return f.LineEnd - f.Line + 1 }
-
-func (f *Finding) Survives() bool { return !f.Refuted && f.DuplicateOf == 0 }
-
-func (f *Finding) AwaitsVerdict() bool { return !f.Verdicted && f.DuplicateOf == 0 }
 
 // Revise меняет только названные поля.
 func (f *Finding) Revise(a *Amend) {

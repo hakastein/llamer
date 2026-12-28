@@ -1,0 +1,19 @@
+diff --git a/src/a.go b/src/a.go
+--- a/src/a.go
++++ b/src/a.go
+@@ -2,1 +2,2 @@
+-old
++// заметка
++new
+diff --git a/src/a_test.go b/src/a_test.go
+new file mode 100644
+--- /dev/null
++++ b/src/a_test.go
+@@ -0,0 +1,1 @@
++package a
+diff --git a/src/b_test.go b/src/b_test.go
+new file mode 100644
+--- /dev/null
++++ b/src/b_test.go
+@@ -0,0 +1,1 @@
++package b

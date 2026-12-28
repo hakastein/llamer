@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -81,9 +80,6 @@ func MatchesAnyMask(masks, files []string) bool {
 	return false
 }
 
-// Конфиги инструментов массовой автоправки: их правка в реквесте — признак механики.
-var mechanicalConfigs = []string{"rector.php", ".php-cs-fixer.dist.php", ".php-cs-fixer.php"}
-
 var (
 	hunkSplit   = regexp.MustCompile(`(?m)^@@[^\n]*\n`)
 	addedLine   = regexp.MustCompile(`^\+[^+]`)
@@ -127,62 +123,6 @@ func MechanicalShare(diff string) float64 {
 		}
 	}
 	return float64(repeated) / float64(len(hunks))
-}
-
-// Signals — признаки риска изменений.
-type Signals struct {
-	Files, ChangedLines int
-	Share               float64
-	Configs             []string
-	GeneratedMarkers    int
-	HasTests            bool
-}
-
-func (s Signals) Summary() string {
-	configs := strings.Join(s.Configs, ", ")
-	if configs == "" {
-		configs = "нет"
-	}
-	tests := "нет"
-	if s.HasTests {
-		tests = "есть"
-	}
-	// Половина сотой — вверх: 0.125 → 0.13.
-	share := strconv.FormatFloat(math.Floor(s.Share*100+0.5)/100, 'f', 2, 64)
-	return fmt.Sprintf("Файлов %d, изменённых строк %d. Тесты в реквесте: %s.\nПризнаки механической правки: доля однотипных ханков %s, конфиги %s, маркеров @generated %d.",
-		s.Files, s.ChangedLines, tests, share, configs, s.GeneratedMarkers)
-}
-
-// CollectRiskSignals — размер, механика и тесты изменений.
-func CollectRiskSignals(ctx context.Context, diff *Diff) (Signals, error) {
-	narrow, err := diff.Text(ctx, 0)
-	if err != nil {
-		return Signals{}, err
-	}
-	s := Signals{Files: len(diff.Files), ChangedLines: diff.ChangedLineCount(), Share: MechanicalShare(narrow), Configs: []string{}}
-	for _, f := range diff.Files {
-		parts := strings.Split(f, "/")
-		for _, c := range mechanicalConfigs {
-			if parts[len(parts)-1] == c {
-				s.Configs = append(s.Configs, f)
-			}
-		}
-		// Проверяется каждый сегмент пути: каталог tests бывает на любой глубине.
-		for _, p := range parts {
-			if p == "tests" {
-				s.HasTests = true
-			}
-		}
-	}
-	// Маркер — среди ДОБАВЛЕННЫХ строк: в контекстных он принадлежит чужому коду.
-	for _, f := range diff.Added.Files {
-		for _, line := range diff.Added.ByFile[f].ByNum {
-			if strings.Contains(line.Text, "@generated") {
-				s.GeneratedMarkers++
-			}
-		}
-	}
-	return s, nil
 }
 
 func splitLines(text string) []string {

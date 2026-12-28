@@ -88,44 +88,16 @@ type obj = map[string]any
 var worktreeArgs = []string{"--exclude", "main", "--head", "worktree"}
 
 var resultKeys = []string{
-	"version", "input", "head", "ok", "base", "assessment", "findings", "summaries",
+	"version", "input", "head", "ok", "base", "findings", "comments",
 	"resolvedThreads", "gaps", "notices", "cost", "limits", "stages", "report", "result", "artifacts",
 }
 
-func baseConfig() obj {
-	return obj{
-		"version":    3,
-		"driver":     "claude",
-		"drivers":    obj{"claude": obj{"type": "claude"}},
-		"skillPaths": []string{"skills"},
-		"allow":      []string{"rg"},
-		"stages": obj{
-			"logic":   obj{"skills": obj{"always": []string{"reviewing"}, "onDemand": []string{"backend"}}, "allow": []string{"git log"}},
-			"skeptic": obj{"skills": obj{"always": []string{"refuting"}}},
-			"docs":    obj{"task": "Документация.", "paths": []string{"docs/**"}},
-		},
-	}
-}
-
-func withKeys(c obj, kv ...any) obj {
-	out := maps.Clone(c)
-	for i := 0; i < len(kv); i += 2 {
-		out[kv[i].(string)] = kv[i+1]
-	}
-	return out
-}
-
-func makeRepo(t *testing.T, cfg obj) string {
+func makeRepo(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	runGit(t, root, "init", "-q", "-b", "main")
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	require.NoError(t, err)
-	writeFile(t, root, ".llamer.json", string(data))
-	writeFile(t, root, "skills/reviewing/SKILL.md", "---\nname: reviewing\n---\nМетод разбора.\n")
-	writeFile(t, root, "skills/refuting/SKILL.md", "---\nname: refuting\n---\nМетод скептика.\n")
-	writeFile(t, root, "skills/backend/SKILL.md", "---\nname: backend\ndescription: \"Use when the request touches PHP\"\n---\nСоглашения бэкенда.\n")
+	require.NoError(t, os.CopyFS(root, os.DirFS("testdata/project")))
 	writeFile(t, root, "src/Order.php", "<?php\n\nfunction total() {\n    return 1;\n}\n")
 	runGit(t, root, "add", "-A")
 	runGit(t, root, "commit", "-q", "-m", "init")
@@ -156,9 +128,9 @@ func (r *runResult) list(key string) []any {
 	return l
 }
 
-func gapIDs(r *runResult) []string {
+func gapIDs(r *runResult, key string) []string {
 	var ids []string
-	for _, g := range r.list("gaps") {
+	for _, g := range r.list(key) {
 		ids = append(ids, g.(obj)["id"].(string))
 	}
 	slices.Sort(ids)

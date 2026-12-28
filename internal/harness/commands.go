@@ -17,47 +17,8 @@ import (
 	"github.com/hakastein/llamer/internal/materials"
 )
 
-var (
-	natures = []string{"mechanical", "behavioral"}
-	risks   = []string{"low", "medium", "high"}
-)
-
-// levelHint — шкала глубины в справке `assess`; верх шкалы приходит в задании этапа.
-func levelHint(scale int) string {
-	return fmt.Sprintf("how deep the review goes: 1 (cheapest) to %d (priciest)", scale)
-}
-
-// scaled — команды с верхом шкалы в справке `--level` у `assess`.
-func scaled(commands []*Command, scale int) []*Command {
-	out := slices.Clone(commands)
-	for i, c := range out {
-		if c.Name != "assess" {
-			continue
-		}
-		withScale := *c
-		withScale.Options = slices.Clone(c.Options)
-		for j, o := range withScale.Options {
-			if longFlag(o.Flags) == "--level" {
-				withScale.Options[j].Hint = levelHint(scale)
-			}
-		}
-		out[i] = &withScale
-	}
-	return out
-}
-
-// Commands — команды харнесса в порядке справки.
-var Commands = []*Command{
-	{
-		Name: "assess", Summary: "record the verdict on the request: nature, risk and review depth",
-		Options: []Option{
-			{Flags: "--nature <kind>", Hint: "does behaviour change", Required: true, Choices: natures},
-			{Flags: "--risk <level>", Hint: "the same assessment in three steps", Required: true, Choices: risks},
-			{Flags: "--level <number>", Hint: "how deep the review goes", Required: true},
-			{Flags: "--reason <text>", Hint: "what justifies the verdicts", Required: true},
-		},
-		build: assess,
-	},
+// commands — встроенные команды харнесса в порядке справки.
+var commands = []*Command{
 	{
 		Name: "batch", Summary: "record several journal events in one call",
 		Manual: "Types may be mixed in one array. A refused event is not recorded and comes back" +
@@ -169,8 +130,9 @@ var Commands = []*Command{
 	},
 	{
 		Name: "list", Summary: "print the run journal: number, severity and place of every finding", Prints: true,
-		Manual: "The whole journal, every stage, including findings already dropped from" +
-			" publication ([refuted], [duplicate of #N]). A write confirms without a number," +
+		Manual: "Findings of the runs that finished before this stage's wave started, and your own," +
+			" including the refuted and the duplicate ones ([refuted], [duplicate of #N])." +
+			" A write confirms without a number," +
 			" so this is where a number comes from outside a batch report.",
 		build: list,
 	},
@@ -182,25 +144,70 @@ var Commands = []*Command{
 	},
 }
 
-func init() { commandByName(Commands, "batch").build = batch }
+func init() { commandByName(commands, "batch").build = batch }
 
-// WriteCommands — команды, которые пишут в журнал: все, кроме печатающих ответ.
+// ReadCommands — команды, которые печатают ответ, и stop: доступны каждому этапу.
+var ReadCommands = []string{"diff", "list", "blame", "thread", "stop"}
+
+// WriteCommands — встроенные пишущие команды, не входящие в ReadCommands.
 var WriteCommands = func() []string {
 	var out []string
-	for _, c := range Commands {
-		if !c.Prints {
+	for _, c := range commands {
+		if !slices.Contains(ReadCommands, c.Name) {
 			out = append(out, c.Name)
 		}
 	}
 	return out
 }()
 
-func assess(v values, ctx *Context) (Result, error) {
-	level, err := strconv.Atoi(strings.TrimSpace(v.str("level")))
-	if err != nil || level < 1 || level > ctx.brief.Scale {
-		return Result{}, domain.Refuse("--level — %s; пришло «%s»", levelHint(ctx.brief.Scale), v.str("level"))
+func declaredCommand(d *DeclaredCommand) *Command {
+	opts := make([]Option, len(d.Options))
+	for i, o := range d.Options {
+		opt := Option{Flags: "--" + o.Name + " <text>", Hint: o.Hint, Required: true}
+		switch o.Type {
+		case OptionChoice:
+			opt.Flags = "--" + o.Name + " <value>"
+			opt.Choices = slices.Clone(o.Choices)
+		case OptionInteger:
+			opt.Flags = "--" + o.Name + " <number>"
+			opt.Hint = strings.TrimSpace(fmt.Sprintf("%s (%d to %d)", o.Hint, o.Min, o.Max))
+		}
+		opts[i] = opt
 	}
-	return Result{Events: []domain.Event{&domain.Assessment{Nature: v.str("nature"), Risk: v.str("risk"), Reason: v.str("reason"), Level: level}}}, nil
+	return &Command{
+		Name:    d.Name,
+		Summary: d.Description,
+		Options: opts,
+		build: func(v values, _ *Context) (Result, error) {
+			vals := make(map[string]any, len(d.Options))
+			for _, o := range d.Options {
+				flag := "--" + o.Name
+				key := optionKey(flag)
+				switch o.Type {
+				case OptionInteger:
+					n, err := v.number(key, flag)
+					if err != nil {
+						return Result{}, err
+					}
+					if n < o.Min || n > o.Max {
+						return Result{}, domain.Refuse("%s — целое число от %d до %d; пришло «%s»", flag, o.Min, o.Max, v.str(key))
+					}
+					vals[key] = n
+				default:
+					vals[key] = v.str(key)
+				}
+			}
+			return Result{Events: []domain.Event{&domain.Command{Command: d.Name, Values: vals}}}, nil
+		},
+	}
+}
+
+func allCommands(declared []*DeclaredCommand) []*Command {
+	out := make([]*Command, 0, len(commands)+len(declared))
+	for _, d := range declared {
+		out = append(out, declaredCommand(d))
+	}
+	return append(out, commands...)
 }
 
 const batchWindow = 40
@@ -294,8 +301,8 @@ func describe(event domain.Event) string {
 		}
 	case *domain.Dupe:
 		id, detail, text = strconv.Itoa(e.ID), fmt.Sprintf(" повтор #%d", e.Of), e.Reason
-	case *domain.Assessment:
-		text = e.Reason
+	case *domain.Command:
+		return e.Command
 	case *domain.Resolve:
 		id, text = e.ID, e.Reason
 	case *domain.Summary:
@@ -364,7 +371,7 @@ func batch(v values, c *Context) (Result, error) {
 		typ, _ := scalar(event["type"])
 		var command *Command
 		if slices.Contains(c.Commands(), typ) {
-			command = commandByName(Commands, typ)
+			command = commandByName(c.commands, typ)
 		}
 		if command == nil {
 			warn("типа «" + typ + "» среди команд этапа нет (" + strings.Join(c.Commands(), ", ") + ") — не записано")
@@ -398,7 +405,7 @@ func batch(v values, c *Context) (Result, error) {
 
 func finding(v values, c *Context) (Result, error) {
 	related := domain.ParseRelated(v.str("related"))
-	if c.brief.RelatedRequired && len(related) == 0 {
+	if len(related) == 0 {
 		return Result{}, domain.Refuse("нужен --related: куда ты смотрел, устанавливая находку" +
 			" («путь:строка» через запятую). Если находка очевидна по одной строке, назови эту строку.")
 	}
@@ -597,74 +604,36 @@ func list(_ values, c *Context) (Result, error) {
 	return printed(strings.Join(lines, "\n")), nil
 }
 
-var fileStatus = map[byte]string{'A': "добавлен", 'M': "изменён", 'D': "удалён", 'R': "переименован"}
-
-type changed struct{ line, from string }
-
-// changedFiles — файлы изменений задачи по ревизиям задания: путь → строка перечня и путь до переименования.
-func changedFiles(revs []string, cwd string) ([]string, map[string]changed, error) {
-	lines := func(args ...string) ([]string, error) {
-		out, err := git.Git(context.Background(), append(append([]string{"diff"}, args...), revs...), cwd)
-		if err != nil {
-			return nil, err
-		}
-		var rows []string
-		for _, l := range strings.Split(out, "\n") {
-			if l != "" {
-				rows = append(rows, l)
-			}
-		}
-		return rows, nil
-	}
-	// Обе выдачи — из одной очереди git diff, порядок файлов в них один.
-	counts, err := lines("--numstat")
-	if err != nil {
-		return nil, nil, err
-	}
-	statuses, err := lines("--name-status")
-	if err != nil {
-		return nil, nil, err
-	}
-	var order []string
-	files := map[string]changed{}
-	for i, row := range statuses {
-		parts := strings.Split(row, "\t")
-		status, path := parts[0], ""
-		if len(parts) > 1 {
-			path = parts[1]
-		}
-		numbers := strings.Split(counts[i], "\t")
-		kind, ok := fileStatus[status[0]]
-		if !ok {
-			kind = status
-		}
-		count := "бинарный"
-		if numbers[0] != "-" {
-			count = "+" + numbers[0] + " −" + numbers[1]
-		}
-		file, from := path, ""
-		if len(parts) > 2 {
-			file, from = parts[2], " из "+path
-		}
-		if _, seen := files[file]; !seen {
-			order = append(order, file)
-		}
-		files[file] = changed{file + " — " + kind + from + ", " + count, path}
-	}
-	return order, files, nil
+var fileStatus = map[materials.Status]string{
+	materials.StatusAdded:    "добавлен",
+	materials.StatusModified: "изменён",
+	materials.StatusDeleted:  "удалён",
+	materials.StatusRenamed:  "переименован",
 }
 
 func diff(v values, c *Context) (Result, error) {
 	revs := c.brief.Revs
-	order, files, err := changedFiles(revs, c.cwd)
+	d, err := materials.OverRange(context.Background(), revs[0], revs, c.cwd)
 	if err != nil {
 		return Result{}, err
 	}
 	paths, _ := v["positionals"].([]string)
 	if len(paths) == 0 {
 		var lines []string
-		for _, f := range order {
-			lines = append(lines, files[f].line)
+		for _, f := range d.Files {
+			status := d.Status(f)
+			kind, ok := fileStatus[status]
+			if !ok {
+				kind = string(status)
+			}
+			from := ""
+			oldPath := d.OldPathOf(f)
+			if oldPath != f {
+				from = " из " + oldPath
+			}
+			added := d.Added.Get(f).Len()
+			removed := d.Removed.Get(oldPath).Len()
+			lines = append(lines, fmt.Sprintf("%s — %s%s, +%d −%d", f, kind, from, added, removed))
 		}
 		if len(lines) == 0 {
 			return printed("изменений задачи нет"), nil
@@ -673,14 +642,13 @@ func diff(v values, c *Context) (Result, error) {
 	}
 	var out []string
 	for _, path := range paths {
-		f, ok := files[path]
-		if !ok {
+		if !slices.Contains(d.Files, path) {
 			out = append(out, path+": среди изменений задачи такого файла нет; перечень — review diff без аргументов")
 			continue
 		}
 		// Тот же вызов, что строит дифф пакета, с первой — полной — шириной контекста.
-		d := materials.NewDiff(revs[0], []string{path}, revs, c.cwd, map[string]string{path: f.from})
-		text, err := d.Text(context.Background(), materials.DiffWidths[0])
+		one := materials.NewDiff(revs[0], []string{path}, revs, c.cwd, map[string]string{path: d.OldPathOf(path)})
+		text, err := one.Text(context.Background(), materials.DiffWidths[0])
 		if err != nil {
 			return Result{}, err
 		}
